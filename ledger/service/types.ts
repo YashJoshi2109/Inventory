@@ -178,6 +178,11 @@ export interface PublishResult {
 export interface SyncChannel {
   status(): Promise<SyncStatus>;
   setFolder(path: string): Promise<SyncStatus>;
+  /**
+   * A native folder picker, where the program has one (the desktop program
+   * does; a browser talking to host.py does not). Null when cancelled.
+   */
+  pickFolder?(): Promise<SyncStatus | null>;
   sync(): Promise<FolderSyncResult>;
   readShared(): Promise<SharedRows>;
   publishCheckpoint(pin: string, files: CheckpointFiles): Promise<PublishResult>;

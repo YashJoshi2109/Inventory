@@ -88,7 +88,8 @@ service/    LedgerService. The only thing React is allowed to talk to. Orchestra
             and session state (current user, armed shelf); no domain rules.
 app/        React UI: name gate, scan panel, status table, item master, event log,
             health panel. boot.ts is the composition root.
-bridge/     Browser-side client for the host, plus netGuard, which counts external
+bridge/     Browser-side client for the host (HTTP), the desktop transport (Electron
+            preload, ../desktop), plus netGuard, which counts external
             requests so the offline promise is observable rather than asserted.
 host/       The Python bootstrap, static host, and CSV bridge that becomes the .exe.
             Computes no status, parses no GS1, arbitrates no merges.
