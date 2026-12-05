@@ -7,7 +7,7 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p app/tsconfig.json",
     "crossvalidate": "node scripts/crossvalidate.mjs",
     "build": "vite build",
     "test:e2e": "playwright test",
@@ -15,6 +15,7 @@
     "verify:disk": "node scripts/verify-disk-roundtrip.mjs"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.62.1",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/react": "^16.3.3",
@@ -22,15 +23,21 @@
     "@types/react": "^18.3.31",
     "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^4.7.0",
+    "autoprefixer": "^10.7.1",
     "fake-indexeddb": "^6.2.5",
     "jsdom": "^25.0.1",
+    "postcss": "^8.5.34",
+    "tailwindcss": "^3.4.19",
     "typescript": "^5.7.2",
     "vite": "^6.4.3",
     "vitest": "^3.0.5"
   },
   "dependencies": {
+    "@sear/ui": "file:../packages/ui",
     "dexie": "^4.4.5",
+    "lucide-react": "^0.468.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "react-hot-toast": "^2.6.1"
   }
 }

@@ -1,43 +1,134 @@
-import type { StatusView } from "../../service/types.ts";
+import { AlertOctagon, CircleHelp, LogOut, Package, PackageCheck, PackagePlus } from "lucide-react";
+import {
+  Badge, Button, Card, EmptyState, Page, PageHeader, SectionTitle, SkeletonCard, StatCard,
+  TBody, TD, TH, THead, TR, Table,
+} from "@sear/ui";
+import type { EventRow, StatusView } from "../../service/types.ts";
 
 /**
- * The derived status view -- "where is everything right now".
+ * The derived status view -- "where is everything right now" -- laid out as
+ * the cloud Dashboard: KPI tiles, then the table, then recent activity.
  *
  * Rendering only. The rows arrive already computed by ledger/core; this file
- * contains no status rules, no ordering, and no resolution logic.
+ * contains no status rules, no ordering, and no resolution logic. The tiles
+ * are counts of what the service returned, nothing more.
  */
-export function StatusTable({ status }: { status: StatusView | null }) {
-  if (!status) return <p className="muted">Loading…</p>;
-  if (status.rows.length === 0) {
-    return <p className="muted">No items registered yet. Add one on the Items tab.</p>;
+const CONFIDENCE_VARIANT = {
+  confirmed: "success",
+  inferred: "info",
+  unconfirmed: "warning",
+  disputed: "danger",
+  conflict: "danger",
+} as const;
+
+const STATUS_DOT: Record<string, string> = {
+  "on-shelf": "var(--accent-success-text)",
+  "checked-out": "var(--accent-2)",
+  "in-zone": "var(--accent-cyan)",
+  returned: "var(--accent)",
+  conflict: "var(--accent-danger-text)",
+};
+
+export function StatusTable({
+  status, events, onGoToItems,
+}: { status: StatusView | null; events: EventRow[]; onGoToItems: () => void }) {
+  if (!status) {
+    return <Page><SkeletonCard rows={5} /></Page>;
   }
 
+  const count = (kind: string) => status.rows.filter((r) => r.status === kind).length;
+  const generated = new Date(status.generatedAtMs).toLocaleTimeString();
+  const recent = events.slice(-5).reverse();
+
   return (
-    <table>
-      <thead>
-        <tr>
-          <th>Item</th><th>Description</th><th>Status</th>
-          <th>Confidence</th><th>Source</th><th>Last seen</th><th>By</th>
-        </tr>
-      </thead>
-      <tbody>
-        {status.rows.map((r) => (
-          <tr key={r.item_id} className={r.status === "conflict" ? "row-conflict" : ""}>
-            <td className="mono">{r.item_id}</td>
-            <td>{r.description || <span className="muted">—</span>}</td>
-            <td>{r.status_label}</td>
-            <td>
-              <span className={`chip chip-${r.confidence}`}>{r.confidence}</span>
-              {r.rfid_confidence !== null && (
-                <span className="muted"> {r.rfid_confidence.toFixed(2)}</span>
-              )}
-            </td>
-            <td>{r.source || <span className="muted">—</span>}</td>
-            <td className="mono">{r.last_seen_utc || <span className="muted">never</span>}</td>
-            <td>{r.last_user || <span className="muted">—</span>}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <Page>
+      <PageHeader
+        eyebrow={`Derived from the ledgers · ${generated}`}
+        title="Status"
+        subtitle="Never stored: recomputed from every row each time it is shown."
+      />
+
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+        <StatCard title="Items tracked" value={status.rows.length} icon={Package} tone="blue" />
+        <StatCard title="On a shelf" value={count("on-shelf")} icon={PackageCheck} tone="green" />
+        <StatCard title="Checked out" value={count("checked-out")} icon={LogOut} tone="orange" />
+        <StatCard title="Conflicts" value={status.conflicts.length} icon={AlertOctagon} tone="red"
+                  subtitle="resolved on the Health tab" />
+        <StatCard title="Unknown scans" value={status.unknownScans.length} icon={CircleHelp} tone="violet"
+                  subtitle="recorded, never dropped" />
+      </div>
+
+      {status.rows.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon={<PackagePlus size={40} aria-hidden="true" />}
+            title="No items registered yet."
+            description="Add one on the Items tab, or import the lab catalog sheet."
+            action={<Button size="touch" onClick={onGoToItems}>Go to Items</Button>}
+          />
+        </Card>
+      ) : (
+        <Table stack caption="Derived status of every item">
+          <THead>
+            <TH>Item</TH><TH>Description</TH><TH>Status</TH>
+            <TH>Confidence</TH><TH>Source</TH><TH>Last seen</TH><TH>By</TH>
+          </THead>
+          <TBody>
+            {status.rows.map((r) => (
+              <TR key={r.item_id} tone={r.status === "conflict" ? "danger" : undefined}>
+                <TD label="Item" mono>{r.item_id}</TD>
+                <TD label="Description">{r.description || <Dash />}</TD>
+                <TD label="Status">
+                  <span className="inline-flex items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block w-2 h-2 rounded-full shrink-0"
+                      style={{ background: STATUS_DOT[r.status] ?? "var(--text-muted)" }}
+                    />
+                    {r.status_label}
+                  </span>
+                </TD>
+                <TD label="Confidence">
+                  <Badge variant={CONFIDENCE_VARIANT[r.confidence]}>{r.confidence}</Badge>
+                  {r.rfid_confidence !== null && (
+                    <span className="ml-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+                      {r.rfid_confidence.toFixed(2)}
+                    </span>
+                  )}
+                </TD>
+                <TD label="Source">{r.source || <Dash />}</TD>
+                <TD label="Last seen" mono>{r.last_seen_utc || <Dash text="never" />}</TD>
+                <TD label="By">{r.last_user || <Dash />}</TD>
+              </TR>
+            ))}
+          </TBody>
+        </Table>
+      )}
+
+      <Card className="p-4 sm:p-5 space-y-3">
+        <SectionTitle>Recent activity</SectionTitle>
+        {recent.length === 0 ? (
+          <p className="text-sm" style={{ color: "var(--text-secondary)" }}>No scans yet.</p>
+        ) : (
+          <ul className="divide-y" style={{ borderColor: "var(--border-subtle)" }}>
+            {recent.map((e) => (
+              <li key={e.event_id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                <span className="min-w-0 truncate" style={{ color: "var(--text-primary)" }}>
+                  <span className="font-mono">{e.value}</span>
+                  <span style={{ color: "var(--text-secondary)" }}> · {e.event_type} · {e.user}</span>
+                </span>
+                <span className="font-mono text-xs shrink-0" style={{ color: "var(--text-secondary)" }}>
+                  {e.datetime_utc.replace("T", " ").replace("Z", "")}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </Page>
   );
+}
+
+function Dash({ text = "—" }: { text?: string }) {
+  return <span style={{ color: "var(--text-secondary)" }}>{text}</span>;
 }

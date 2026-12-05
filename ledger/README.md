@@ -11,8 +11,9 @@ A lab technician receives one folder, double-clicks one file, and gets a browser
 records inventory scans. No Python, no Node, no npm, no database, no internet, no admin
 rights. The record of truth is two CSV files that open in Excel.
 
-This repository is self-contained: its own dependencies, tests, and CI workflow. It does
-not import from, or depend on, the lab's cloud web application.
+This folder has its own dependencies, tests, and CI workflow. It imports nothing from the
+lab's cloud web application except the shared design system in `../packages/ui`, which is
+presentation only and is compiled into the bundle.
 
 - **What a lab technician reads:** [`dist-assets/RUN_ME.txt`](dist-assets/RUN_ME.txt)
 - **What the professor asked for:** [`docs/PROF_DIRECTIVE_2026-07.md`](docs/PROF_DIRECTIVE_2026-07.md)
@@ -65,10 +66,10 @@ npm run package -- --exe build/dist/InventoryLedger.exe --runtime build/runtime
 | Command | What it proves |
 |---|---|
 | `npm test` | 198 unit and integration tests across core, store, service, bridge, and app |
-| `npm run typecheck` | TypeScript is clean |
+| `npm run typecheck` | TypeScript is clean, the React app and the shared UI package included |
 | `python3 -m unittest discover -s host` | 28 host tests (run from `ledger/`, or `cd host && python3 -m unittest test_host`) |
 | `npm run crossvalidate` | our status algorithm still agrees with Jones's baseline, field by field |
-| `npm run test:e2e` | 11 end-to-end tests against the real host, with every external request aborted |
+| `npm run test:e2e` | 19 end-to-end tests against the real host, with every external request aborted, including the UX checks |
 | `npm test -- bundle` | the built bundle reaches no external URL |
 | `npm run verify:disk <data-dir>` | CSV written by the host round-trips byte-identically through `core` |
 
@@ -102,10 +103,25 @@ The layering rule — React may not import `core`, the store, or the bridge — 
 
 ## How it looks
 
-The same visual system as the lab's cloud app: the sapphire gradient mesh, frosted cards,
-Outfit and Syne, and a light/dark toggle. The fonts are vendored under `app/fonts/` rather
-than fetched, because the program must render with no network — a test fails the build if an
-absolute URL or an unexpected asset reaches the bundle.
+It is the cloud app. The tokens, the light/dark theme, the layout shell (sidebar, top bar,
+phone bottom nav) and the components (buttons, cards, tables, badges, inputs, skeletons,
+toasts) live in one shared package, [`../packages/ui`](../packages/ui), which both
+`frontend/` and this program import as `@sear/ui`. Change the look there and both change.
+
+The package is consumed as source and compiled into this bundle, so nothing is fetched at
+run time. Its fonts (Outfit, Syne, JetBrains Mono; 98 KB, SIL Open Font Licence) are
+vendored under `packages/ui/fonts/` and land beside `app.js`. `app/__tests__/bundle.test.ts`
+lists the exact asset set and fails on a stray file, a missing font, or an absolute URL.
+
+The UX rules are tests, in `e2e/ux.spec.ts`, run with the network cut like the rest:
+
+| Rule | What is checked |
+|---|---|
+| Doherty | every scan shows feedback in under 400 ms, timed inside the page |
+| Fitts | primary actions are at least 44 x 44 px, and the Log button does not move when a result appears |
+| Hick and Miller | at most 7 top-level navigation entries (there are 5) |
+| Keyboard wedge | the scan box has focus on arrival and gets it back after every scan |
+| WCAG 2.1 AA | axe finds no violations on any screen, light and dark, desktop and phone |
 
 ## Scanning: places, shelves and commands
 

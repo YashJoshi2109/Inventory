@@ -1,5 +1,8 @@
+import type { ReactNode } from "react";
+import { AlertOctagon, CircleHelp, Database, ShieldCheck, ShieldAlert } from "lucide-react";
+import { Card, Page, PageHeader, SectionTitle, StatCard, TBody, TD, TH, THead, TR, Table } from "@sear/ui";
 import { netGuardState } from "../../bridge/netGuard.ts";
-import type { BootstrapReport, StatusView } from "../../service/types.ts";
+import type { BootstrapReport, EventRow, StatusView } from "../../service/types.ts";
 import type { HostMeta } from "../../service/types.ts";
 import type { StoreMeta } from "../../service/types.ts";
 
@@ -24,123 +27,161 @@ export function HealthPanel({
   degraded: boolean;
 }) {
   const net = netGuardState();
+  const offline = net.externalCount === 0;
 
   return (
-    <div className="panel">
-      <h3>Offline guarantee</h3>
-      <p className={net.externalCount === 0 ? "ok" : "error"}>
-        External network requests since launch: <strong>{net.externalCount}</strong>
-        {net.externalCount === 0
-          ? " — nothing has left this machine."
-          : " — the offline promise is broken; see the list below."}
-      </p>
-      <p className="muted small">Local requests (to this host): {net.localCount}</p>
-      {net.externalCount > 0 && (
-        <ul className="small">
-          {net.records.filter((r) => r.external).map((r, i) => (
-            <li key={i} className="mono">{r.method} {r.url}</li>
-          ))}
-        </ul>
-      )}
+    <Page>
+      <PageHeader
+        eyebrow="Nothing hidden"
+        title="Health"
+        subtitle="The unflattering numbers: what left the machine, what did not match, what disagrees."
+      />
 
-      <h3>Storage</h3>
-      {degraded ? (
-        <p className="warn">
-          No local host detected. Running on IndexedDB only — nothing is being
-          mirrored to CSV, so a browser data wipe would lose this data.
-          Launch via the exe to get CSV files on disk.
-        </p>
-      ) : (
-        <p className="ok">
-          Host connected. Ledgers mirrored to <span className="mono">{hostMeta?.dataDir}</span>
-        </p>
-      )}
-      <dl className="kv">
-        <dt>device id</dt><dd className="mono">{storeMeta?.deviceId ?? "—"}</dd>
-        <dt>program version</dt><dd className="mono">{storeMeta?.programVersion ?? "—"}</dd>
-        <dt>schema version</dt><dd className="mono">{storeMeta?.schemaVersion ?? "—"}</dd>
-        <dt>status algorithm</dt><dd className="mono">{storeMeta?.statusAlgorithmVersion ?? "—"}</dd>
-        <dt>item rows</dt><dd>{storeMeta?.itemRowCount ?? 0}</dd>
-        <dt>event rows</dt><dd>{storeMeta?.eventRowCount ?? 0}</dd>
-      </dl>
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+        <StatCard title="External requests" value={net.externalCount}
+                  icon={offline ? ShieldCheck : ShieldAlert} tone={offline ? "green" : "red"}
+                  subtitle={`${net.localCount} local`} />
+        <StatCard title="Event rows" value={storeMeta?.eventRowCount ?? 0} icon={Database} tone="blue"
+                  subtitle={`${storeMeta?.itemRowCount ?? 0} item rows`} />
+        <StatCard title="Unknown scans" value={status?.unknownScans.length ?? 0} icon={CircleHelp} tone="violet" />
+        <StatCard title="Conflicts" value={status?.conflicts.length ?? 0} icon={AlertOctagon} tone="red" />
+      </div>
 
-      <h3>Last bootstrap</h3>
-      {report ? (
-        <dl className="kv">
-          <dt>imported from disk</dt>
-          <dd>{report.importedFromDisk.items} items, {report.importedFromDisk.events} events</dd>
-          <dt>written to disk</dt>
-          <dd>{report.writtenToDisk.items} items, {report.writtenToDisk.events} events</dd>
-          <dt>duplicates skipped</dt><dd>{report.duplicatesSkipped}</dd>
-          <dt>id collisions</dt>
-          <dd className={report.collisions.length ? "error" : ""}>
-            {report.collisions.length === 0 ? "none" : report.collisions.join(", ")}
-          </dd>
-        </dl>
-      ) : <p className="muted">—</p>}
-
-      <h3>Unknown scans</h3>
-      <p className="muted small">
-        Scans that matched no item. They are recorded, never discarded.
-      </p>
-      {status && status.unknownScans.length > 0 ? (
-        <table>
-          <thead><tr><th>event_id</th><th>value</th><th>time</th><th>by</th></tr></thead>
-          <tbody>
-            {status.unknownScans.map((r) => (
-              <tr key={r.event_id}>
-                <td className="mono">{r.event_id}</td>
-                <td className="mono">{r.value}</td>
-                <td className="mono">{r.datetime_utc}</td>
-                <td>{r.user}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : <p className="ok">None.</p>}
-
-      <h3>Rows with unreadable timestamps</h3>
-      <p className="muted small">
-        Kept out of status: a row whose time cannot be read could land anywhere in
-        history. Fix the row in the CSV, or have an admin void it.
-      </p>
-      {status && status.malformedRows.length > 0 ? (
-        <table>
-          <thead><tr><th>event_id</th><th>value</th><th>datetime_utc</th><th>by</th></tr></thead>
-          <tbody>
-            {status.malformedRows.map((r) => (
-              <tr key={r.event_id}>
-                <td className="mono">{r.event_id}</td>
-                <td className="mono">{r.value}</td>
-                <td className="mono">{r.datetime_utc}</td>
-                <td>{r.user}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : <p className="ok">None.</p>}
-
-      <h3>Conflicts</h3>
-      {status && status.conflicts.length > 0 ? (
-        <ul>
-          {status.conflicts.map((c, i) => (
-            <li key={i}>
-              <strong>{c.type}</strong> on <span className="mono">{c.item_id}</span> — {c.detail}
-            </li>
-          ))}
-        </ul>
-      ) : <p className="ok">None.</p>}
-
-      {status && status.nonContractEventTypes.length > 0 && (
-        <>
-          <h3>Non-contract event types</h3>
-          <p className="warn small">
-            These ledgers contain event types outside the manual&apos;s enum:{" "}
-            <span className="mono">{status.nonContractEventTypes.join(", ")}</span>.
-            They are read as identifier scans rather than dropped.
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+        <Card className="p-4 sm:p-5 space-y-3">
+          <SectionTitle>Offline guarantee</SectionTitle>
+          <Note tone={offline ? "ok" : "error"}>
+            External network requests since launch: <strong>{net.externalCount}</strong>
+            {offline
+              ? " — nothing has left this machine."
+              : " — the offline promise is broken; see the list below."}
+          </Note>
+          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+            Local requests (to this host): {net.localCount}
           </p>
-        </>
-      )}
-    </div>
+          {!offline && (
+            <ul className="text-xs font-mono space-y-1">
+              {net.records.filter((r) => r.external).map((r, i) => (
+                <li key={i}>{r.method} {r.url}</li>
+              ))}
+            </ul>
+          )}
+        </Card>
+
+        <Card className="p-4 sm:p-5 space-y-3">
+          <SectionTitle>Storage</SectionTitle>
+          {degraded ? (
+            <Note tone="warn">
+              No local host detected. Running on IndexedDB only — nothing is being
+              mirrored to CSV, so a browser data wipe would lose this data.
+              Launch via the exe to get CSV files on disk.
+            </Note>
+          ) : (
+            <Note tone="ok">
+              Host connected. Ledgers mirrored to <span className="font-mono">{hostMeta?.dataDir}</span>
+            </Note>
+          )}
+          <KV rows={[
+            ["device id", <span className="font-mono">{storeMeta?.deviceId ?? "—"}</span>],
+            ["program version", <span className="font-mono">{storeMeta?.programVersion ?? "—"}</span>],
+            ["schema version", <span className="font-mono">{storeMeta?.schemaVersion ?? "—"}</span>],
+            ["status algorithm", <span className="font-mono">{storeMeta?.statusAlgorithmVersion ?? "—"}</span>],
+            ["item rows", storeMeta?.itemRowCount ?? 0],
+            ["event rows", storeMeta?.eventRowCount ?? 0],
+          ]} />
+        </Card>
+
+        <Card className="p-4 sm:p-5 space-y-3">
+          <SectionTitle>Last bootstrap</SectionTitle>
+          {report ? (
+            <KV rows={[
+              ["imported from disk", `${report.importedFromDisk.items} items, ${report.importedFromDisk.events} events`],
+              ["written to disk", `${report.writtenToDisk.items} items, ${report.writtenToDisk.events} events`],
+              ["duplicates skipped", report.duplicatesSkipped],
+              ["id collisions", report.collisions.length === 0
+                ? "none"
+                : <span style={{ color: "var(--accent-danger-text)" }}>{report.collisions.join(", ")}</span>],
+            ]} />
+          ) : <p style={{ color: "var(--text-secondary)" }}>—</p>}
+        </Card>
+
+        <Card className="p-4 sm:p-5 space-y-3">
+          <SectionTitle>Conflicts</SectionTitle>
+          {status && status.conflicts.length > 0 ? (
+            <ul className="text-sm space-y-2" style={{ color: "var(--text-primary)" }}>
+              {status.conflicts.map((c, i) => (
+                <li key={i}>
+                  <strong>{c.type}</strong> on <span className="font-mono">{c.item_id}</span> — {c.detail}
+                </li>
+              ))}
+            </ul>
+          ) : <Note tone="ok">None.</Note>}
+          {status && status.nonContractEventTypes.length > 0 && (
+            <>
+              <SectionTitle as="h3">Non-contract event types</SectionTitle>
+              <Note tone="warn">
+                These ledgers contain event types outside the manual&apos;s enum:{" "}
+                <span className="font-mono">{status.nonContractEventTypes.join(", ")}</span>.
+                They are read as identifier scans rather than dropped.
+              </Note>
+            </>
+          )}
+        </Card>
+      </div>
+
+      <section className="space-y-3">
+        <SectionTitle>Unknown scans</SectionTitle>
+        <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
+          Scans that matched no item. They are recorded, never discarded.
+        </p>
+        <RowsOrNone rows={status?.unknownScans ?? []} timeHead="time" caption="Unknown scans" />
+      </section>
+
+      <section className="space-y-3">
+        <SectionTitle>Rows with unreadable timestamps</SectionTitle>
+        <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
+          Kept out of status: a row whose time cannot be read could land anywhere in
+          history. Fix the row in the CSV, or have an admin void it.
+        </p>
+        <RowsOrNone rows={status?.malformedRows ?? []} timeHead="datetime_utc" caption="Rows with unreadable timestamps" />
+      </section>
+    </Page>
+  );
+}
+
+function Note({ tone, children }: { tone: "ok" | "warn" | "error"; children: ReactNode }) {
+  const color = tone === "ok" ? "var(--accent-success-text)" : tone === "warn" ? "var(--accent-warning-text)" : "var(--accent-danger-text)";
+  return <p className="text-sm" style={{ color }}>{children}</p>;
+}
+
+function KV({ rows }: { rows: [string, ReactNode][] }) {
+  return (
+    <dl className="grid grid-cols-[minmax(0,auto)_1fr] gap-x-4 gap-y-1.5 text-sm">
+      {rows.map(([k, v]) => (
+        <div key={k} className="contents">
+          <dt style={{ color: "var(--text-secondary)" }}>{k}</dt>
+          <dd className="min-w-0 break-words" style={{ color: "var(--text-primary)" }}>{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function RowsOrNone({ rows, timeHead, caption }: { rows: EventRow[]; timeHead: string; caption: string }) {
+  if (rows.length === 0) return <Note tone="ok">None.</Note>;
+  return (
+    <Table stack caption={caption}>
+      <THead><TH>event_id</TH><TH>value</TH><TH>{timeHead}</TH><TH>by</TH></THead>
+      <TBody>
+        {rows.map((r) => (
+          <TR key={r.event_id}>
+            <TD label="event_id" mono>{r.event_id}</TD>
+            <TD label="value" mono>{r.value}</TD>
+            <TD label={timeHead} mono>{r.datetime_utc}</TD>
+            <TD label="by">{r.user}</TD>
+          </TR>
+        ))}
+      </TBody>
+    </Table>
   );
 }
