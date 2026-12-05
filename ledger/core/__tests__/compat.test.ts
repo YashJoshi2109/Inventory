@@ -14,7 +14,7 @@ describe("version compatibility", () => {
   });
 
   it("allows an older schema so it can be migrated forward", () => {
-    expect(checkCompatibility("inventory-ledger/0.9.0+schema.0+status.1").action).toBe("allow");
+    expect(checkCompatibility("inventory-ledger/0.9.0+schema.0+status.2").action).toBe("allow");
   });
 
   it("warns but does not block on a differing status algorithm version", () => {
@@ -35,6 +35,6 @@ describe("version compatibility", () => {
   });
 
   it("allows another team's program at the same schema version", () => {
-    expect(checkCompatibility("rfid-ledger/3.0.0+schema.1+status.1").action).toBe("allow");
+    expect(checkCompatibility("rfid-ledger/3.0.0+schema.1+status.2").action).toBe("allow");
   });
 });

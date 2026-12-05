@@ -1,0 +1,25 @@
+{
+  "description": "The reader sees the item in the zone it was placed in: confidence high.",
+  "rows": [
+    {
+      "item_id": "ITM-0001",
+      "description": "Tagged Module",
+      "category": "battery-module",
+      "gtin": "80614141123458",
+      "serial_number": "6789",
+      "epc": "3074257BF7194E4000001A85",
+      "status": "in-zone-LOC-ZONE-B",
+      "status_label": "in Conveyor",
+      "location": "LOC-ZONE-B",
+      "source": "rfid",
+      "confidence": "high",
+      "conflict": false,
+      "rfid_confidence": 0.87,
+      "last_event_id": "RDR01-000001",
+      "last_seen_utc": "2026-07-05T14:01:00Z",
+      "last_user": "impinj-r700-lab01"
+    }
+  ],
+  "conflicts": [],
+  "unknownScanCount": 0
+}

@@ -1,0 +1,25 @@
+{
+  "description": "Two stations place the same item on the same shelf inside the window: agreement, not a conflict.",
+  "rows": [
+    {
+      "item_id": "ITM-0001",
+      "description": "NMC 21700 Cell",
+      "category": "battery-cell",
+      "gtin": "00614141123452",
+      "serial_number": "SN-4415",
+      "epc": "",
+      "status": "on-shelf-LOC-BACK-A1",
+      "status_label": "on Back shelves A-1",
+      "location": "LOC-BACK-A1",
+      "source": "barcode",
+      "confidence": "medium",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "INV02-000001",
+      "last_seen_utc": "2026-07-05T14:00:04Z",
+      "last_user": "maria"
+    }
+  ],
+  "conflicts": [],
+  "unknownScanCount": 0
+}

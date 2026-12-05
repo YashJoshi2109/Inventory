@@ -1,0 +1,2 @@
+event_id,item_id,action,description,category,gtin,serial_number,epc,user,datetime_utc
+INV01-I-000001,ITM-0001,add,Tagged Module,battery-module,80614141123458,6789,3074257BF7194E4000001A85,yash,2026-07-05T13:00:00Z

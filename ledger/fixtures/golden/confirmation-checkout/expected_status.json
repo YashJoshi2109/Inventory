@@ -1,0 +1,25 @@
+{
+  "description": "The confirm card says 'checking out': the unpaired scan becomes a checkout.",
+  "rows": [
+    {
+      "item_id": "ITM-0001",
+      "description": "NMC 21700 Cell",
+      "category": "battery-cell",
+      "gtin": "00614141123452",
+      "serial_number": "SN-4415",
+      "epc": "",
+      "status": "checked-out-by-maria",
+      "status_label": "checked out by maria",
+      "location": "",
+      "source": "barcode",
+      "confidence": "medium",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "INV01-000001",
+      "last_seen_utc": "2026-07-05T14:00:00Z",
+      "last_user": "maria"
+    }
+  ],
+  "conflicts": [],
+  "unknownScanCount": 0
+}

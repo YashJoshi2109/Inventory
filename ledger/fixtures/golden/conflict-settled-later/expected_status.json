@@ -1,0 +1,25 @@
+{
+  "description": "A place/take conflict is settled by a later unambiguous scan outside the window.",
+  "rows": [
+    {
+      "item_id": "ITM-0001",
+      "description": "NMC 21700 Cell",
+      "category": "battery-cell",
+      "gtin": "00614141123452",
+      "serial_number": "SN-4415",
+      "epc": "",
+      "status": "on-shelf-LOC-BACK-B2",
+      "status_label": "on Back shelves B-2",
+      "location": "LOC-BACK-B2",
+      "source": "barcode",
+      "confidence": "medium",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "INV01-000002",
+      "last_seen_utc": "2026-07-05T14:30:00Z",
+      "last_user": "yash"
+    }
+  ],
+  "conflicts": [],
+  "unknownScanCount": 0
+}

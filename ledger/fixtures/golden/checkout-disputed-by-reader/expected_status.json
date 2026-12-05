@@ -1,0 +1,34 @@
+{
+  "description": "A checkout the reader contradicts: shown checked out, confidence disputed.",
+  "rows": [
+    {
+      "item_id": "ITM-0001",
+      "description": "Tagged Module",
+      "category": "battery-module",
+      "gtin": "80614141123458",
+      "serial_number": "6789",
+      "epc": "3074257BF7194E4000001A85",
+      "status": "checked-out-by-derek",
+      "status_label": "checked out by derek",
+      "location": "",
+      "source": "barcode",
+      "confidence": "disputed",
+      "conflict": false,
+      "rfid_confidence": 0.87,
+      "last_event_id": "INV01-000001",
+      "last_seen_utc": "2026-07-05T14:00:05Z",
+      "last_user": "derek"
+    }
+  ],
+  "conflicts": [
+    {
+      "kind": "disputed",
+      "item_id": "ITM-0001",
+      "event_ids": [
+        "INV01-000001",
+        "RDR01-000001"
+      ]
+    }
+  ],
+  "unknownScanCount": 0
+}

@@ -1,0 +1,25 @@
+{
+  "description": "An unpaired scan after a placement keeps the shelf but widens confidence to low.",
+  "rows": [
+    {
+      "item_id": "ITM-0001",
+      "description": "NMC 21700 Cell",
+      "category": "battery-cell",
+      "gtin": "00614141123452",
+      "serial_number": "SN-4415",
+      "epc": "",
+      "status": "on-shelf-LOC-BACK-A1",
+      "status_label": "on Back shelves A-1",
+      "location": "LOC-BACK-A1",
+      "source": "barcode",
+      "confidence": "low",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "INV01-000002",
+      "last_seen_utc": "2026-07-05T15:00:00Z",
+      "last_user": "yash"
+    }
+  ],
+  "conflicts": [],
+  "unknownScanCount": 0
+}
