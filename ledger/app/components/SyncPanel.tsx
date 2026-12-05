@@ -5,6 +5,7 @@ import {
 } from "@sear/ui";
 import type { LedgerService } from "../../service/ledgerService.ts";
 import type { StatusView, SyncReport, SyncStatus } from "../../service/types.ts";
+import { CloudSyncCard } from "./CloudSyncCard.tsx";
 
 /**
  * Sync and admin: the shared folder (manual §3), the conflict queue, the
@@ -30,6 +31,7 @@ export function SyncPanel({ service, status, onChanged }: {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    if (!service.canSync()) return;
     void service.syncStatus().then((s) => { setSync(s); setFolder(s?.syncFolder ?? ""); });
   }, [service]);
 
@@ -38,7 +40,7 @@ export function SyncPanel({ service, status, onChanged }: {
     try {
       setMessage(await fn());
       await onChanged();
-      setSync(await service.syncStatus());
+      if (service.canSync()) setSync(await service.syncStatus());
     } catch (e) {
       setError(`${label}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -46,7 +48,10 @@ export function SyncPanel({ service, status, onChanged }: {
     }
   }
 
-  if (!service.canSync()) {
+  const folderSync = service.canSync();
+  const cloudSync = service.canCloudSync();
+
+  if (!folderSync && !cloudSync) {
     return (
       <Page>
         <PageHeader eyebrow="Manual §3" title="Sync and admin" />
@@ -69,12 +74,14 @@ export function SyncPanel({ service, status, onChanged }: {
       <PageHeader
         eyebrow="Manual §3 and §4"
         title="Sync and admin"
-        subtitle="Own files are pushed, everyone else's are pulled. Corrections are new rows, never edits."
-        actions={
+        subtitle={folderSync
+          ? "Own files are pushed, everyone else's are pulled. Corrections are new rows, never edits."
+          : "Own rows go up to the cloud, everyone else's come down. Corrections are new rows, never edits."}
+        actions={folderSync ? (
           <Badge variant={reachable ? "success" : sync?.syncFolder ? "warning" : "default"} dot>
             {reachable ? "Folder reachable" : sync?.syncFolder ? "Folder not reachable" : "No folder set"}
           </Badge>
-        }
+        ) : undefined}
       />
 
       {message && (
@@ -99,6 +106,8 @@ export function SyncPanel({ service, status, onChanged }: {
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
+        {cloudSync && <CloudSyncCard service={service} onChanged={onChanged} />}
+        {folderSync && (
         <Card className="p-4 sm:p-5 space-y-4">
           <SectionTitle>Sync folder</SectionTitle>
           <p className="text-sm" data-testid="last-synced" style={{ color: "var(--text-secondary)" }}>
@@ -158,7 +167,9 @@ export function SyncPanel({ service, status, onChanged }: {
             </p>
           ))}
         </Card>
+        )}
 
+        {folderSync && (
         <Card className="p-4 sm:p-5 space-y-4">
           <SectionTitle>Admin PIN</SectionTitle>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -179,6 +190,7 @@ export function SyncPanel({ service, status, onChanged }: {
             Publish checkpoint
           </Button>
         </Card>
+        )}
       </div>
 
       <Card className="p-4 sm:p-5 space-y-3">
@@ -201,6 +213,10 @@ export function SyncPanel({ service, status, onChanged }: {
                   <p className="text-sm" style={{ color: "var(--accent-warning-text)" }}>
                     One item id minted on two devices. No resolution yet: it needs a ruling on unique ids.
                   </p>
+                ) : !folderSync ? (
+                  <p className="text-xs font-mono" style={{ color: "var(--text-secondary)" }}>
+                    {c.event_ids.join(" · ")}
+                  </p>
                 ) : (
                   <div className="flex flex-wrap gap-2">
                     {c.event_ids.map((id) => (
@@ -219,8 +235,16 @@ export function SyncPanel({ service, status, onChanged }: {
             ))}
           </ul>
         )}
+        {!folderSync && (
+          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+            Resolving, voiding and amending need the admin PIN, which lives in a lab
+            laptop&apos;s config.ini and never leaves it. Settle these on a laptop; its
+            correction rows reach this phone with the next sync.
+          </p>
+        )}
       </Card>
 
+      {folderSync && (
       <Card className="p-4 sm:p-5 space-y-4">
         <SectionTitle>Correct an event</SectionTitle>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -249,6 +273,7 @@ export function SyncPanel({ service, status, onChanged }: {
           </Button>
         </div>
       </Card>
+      )}
     </Page>
   );
 }

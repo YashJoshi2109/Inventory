@@ -23,6 +23,7 @@ import {
   DEFAULT_CONFIG, type BootstrapReport, type Classification, type LedgerConfig,
   type LedgerMirror, type PublishResult, type ScanOutcome, type StatusView,
   type SyncChannel, type SyncReport, type SyncStatus,
+  type CloudChannel, type CloudSyncReport, type CloudSyncStatus,
 } from "./types.ts";
 import { LocalPinVerifier, type PinVerifier } from "./pin.ts";
 import { COMMAND_IDLE_SECONDS, commandFor, type CommandVerb } from "../core/locations.ts";
@@ -75,6 +76,8 @@ export interface LedgerServiceOptions {
   pin?: PinVerifier;
   /** The shared sync folder, when there is a file side to carry it out. */
   sync?: SyncChannel;
+  /** The cloud relay, on a device that syncs through it (the phone PWA). */
+  cloud?: CloudChannel;
 }
 
 /** How long an unlocked admin session lasts without use. */
@@ -113,6 +116,7 @@ export class LedgerService {
   private readonly nowMs: () => number;
   private readonly pinVerifier: PinVerifier;
   private readonly syncChannel: SyncChannel | null;
+  private readonly cloudChannel: CloudChannel | null;
 
   /** Ephemeral session state. Deliberately not persisted. */
   private user = "";
@@ -141,6 +145,7 @@ export class LedgerService {
     this.pinVerifier = opts.pin
       ?? new LocalPinVerifier(() => this.config.adminPinSha256 ?? "", this.nowMs);
     this.syncChannel = opts.sync ?? null;
+    this.cloudChannel = opts.cloud ?? null;
   }
 
   // -- session -------------------------------------------------------------
@@ -658,6 +663,33 @@ export class LedgerService {
       events: toCsv(cp.events, EVENT_COLUMNS),
       status: toCsv(statusSnapshotRows(status.rows), STATUS_SNAPSHOT_COLUMNS),
     });
+  }
+
+  // -- cloud relay (phones) ------------------------------------------------
+
+  /** True when this device syncs through the cloud relay. */
+  canCloudSync(): boolean { return this.cloudChannel !== null; }
+
+  cloudStatus(): CloudSyncStatus | null {
+    return this.cloudChannel ? this.cloudChannel.status() : null;
+  }
+
+  connectCloud(username: string, password: string, label: string): Promise<CloudSyncStatus> {
+    if (!this.cloudChannel) throw new Error("this build does not sync through the cloud");
+    return this.cloudChannel.connect(username, password, label);
+  }
+
+  disconnectCloud(): void { this.cloudChannel?.disconnect(); }
+
+  /**
+   * Own rows up, everyone else's down, union by event_id into the store. Never
+   * throws for being offline or for a relay error: those come back in the
+   * report, and scanning carries on from IndexedDB regardless.
+   */
+  async syncCloud(): Promise<CloudSyncReport> {
+    if (!this.cloudChannel) throw new Error("this build does not sync through the cloud");
+    const [items, events] = await Promise.all([this.store.getItems(), this.store.getEvents()]);
+    return this.cloudChannel.sync({ items, events }, (rows) => this.store.importRows(rows));
   }
 
   // -- catalog import ------------------------------------------------------

@@ -61,6 +61,21 @@ npm run package -- --exe build/dist/InventoryLedger.exe --runtime build/runtime
                          # or if the Python runtime the fallback promises is missing
 ```
 
+## On a phone
+
+The same app is also built as an installable phone app (`npm run build:pwa`, into
+`dist-pwa/`), hosted at `/ledger/` on the cloud app's domain. It opens and records scans with
+no network after the first visit, scans with the camera, and syncs through a relay in the
+cloud backend (own rows up, everyone else's down, union by `event_id`, the sync folder's own
+planner). The host's bundle above is unchanged by it. See
+[`docs/MOBILE_PWA.md`](docs/MOBILE_PWA.md) for the hosting choice, the relay's schema,
+endpoints and auth, and what is not done yet.
+
+```bash
+npm run build:pwa
+node scripts/serve-pwa.mjs --backend http://127.0.0.1:8000   # http://localhost:4173/ledger/
+```
+
 ## Verifying it
 
 | Command | What it proves |
@@ -70,7 +85,8 @@ npm run package -- --exe build/dist/InventoryLedger.exe --runtime build/runtime
 | `python3 -m unittest discover -s host` | 28 host tests (run from `ledger/`, or `cd host && python3 -m unittest test_host`) |
 | `npm run crossvalidate` | our status algorithm still agrees with Jones's baseline, field by field |
 | `npm run test:e2e` | 19 end-to-end tests against the real host, with every external request aborted, including the UX checks |
-| `npm test -- bundle` | the built bundle reaches no external URL |
+| `npm test -- bundle` | the built bundle reaches no external URL, and carries no service worker, camera decoder or relay code |
+| `npm run test:e2e:pwa` | the phone build against a real backend and PostgreSQL: install, airplane-mode reload, four screen sizes, two phones converging through the relay (needs `npm run build:pwa`; see `playwright.pwa.config.ts`) |
 | `npm run verify:disk <data-dir>` | CSV written by the host round-trips byte-identically through `core` |
 
 The e2e suite **aborts every request that is not to the local host**. If the program ever
@@ -91,6 +107,8 @@ app/        React UI: name gate, scan panel, status table, item master, event lo
 bridge/     Browser-side client for the host (HTTP), the desktop transport (Electron
             preload, ../desktop), plus netGuard, which counts external
             requests so the offline promise is observable rather than asserted.
+pwa/        The phone build's manifest, icons and service worker template.
+e2e-pwa/    Playwright tests of the phone build against a real backend.
 host/       The Python bootstrap, static host, and CSV bridge that becomes the .exe.
             Computes no status, parses no GS1, arbitrates no merges.
 e2e/        Playwright tests against the packaged program, network cut.

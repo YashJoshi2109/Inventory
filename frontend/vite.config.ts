@@ -7,7 +7,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["favicon.svg", "icons/*.png"],
+      includeAssets: ["favicon.webp", "icons/*.png"],
       manifest: {
         name: "SIER Lab Inventory",
         short_name: "SIERLab",
@@ -19,9 +19,12 @@ export default defineConfig({
         start_url: "/",
         scope: "/",
         icons: [
-          { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
-          { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
-          { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" },
+          // Rendered from ledger/pwa/icon.svg by ledger/scripts/make-icons.sh.
+          // They were missing before, so these paths fell through to the SPA's
+          // index.html and browsers reported an invalid image.
+          { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          { src: "/icons/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
         ],
         categories: ["productivity", "utilities"],
         shortcuts: [
@@ -41,7 +44,10 @@ export default defineConfig({
       workbox: {
         globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
         // Do not serve SPA shell for /api or /uploads navigations if intercepted by SW.
-        navigateFallbackDenylist: [/^\/api/, /^\/uploads/],
+        // /ledger/ is the offline ledger's phone app, with its own service
+        // worker and shell; this worker must not answer its navigations with
+        // the cloud app's index.html.
+        navigateFallbackDenylist: [/^\/api/, /^\/uploads/, /^\/ledger(\/|$)/],
         runtimeCaching: [
           {
             urlPattern: /^https?:\/\/.*\/api\/v1\/(items|locations|dashboard)/,

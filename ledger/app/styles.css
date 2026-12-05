@@ -9,3 +9,40 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/*
+ * Notches and rounded corners. The installed phone app sets viewport-fit=cover,
+ * so the page runs under the status bar and, in landscape, beside the notch.
+ * env() is 0 everywhere else (the host's bundle, a desktop browser), so these
+ * change nothing there. The bottom nav already pads for the home indicator.
+ */
+#root {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+header.glass-topbar {
+  padding-top: env(safe-area-inset-top);
+  height: calc(58px + env(safe-area-inset-top)) !important;
+}
+@media (max-width: 1023px) {
+  main#main {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+/*
+ * The shared 36 px top-bar icon buttons (theme, change user) are fine for a
+ * mouse; under a finger they grow to 44 px, the minimum the phone checks in
+ * e2e-pwa/layout.spec.ts hold every control to.
+ */
+@media (pointer: coarse) {
+  .touch-target {
+    width: 44px !important;
+    height: 44px !important;
+  }
+  /* The shared text field is 43 px tall; a finger gets the full 44. */
+  main input:not([type="checkbox"]):not([type="radio"]),
+  main select {
+    min-height: 44px;
+  }
+}

@@ -64,10 +64,17 @@ evidence before merge.
 4. **Mobile PWA** — manifest, service worker, offline shell, and the install prompt (Android /
    desktop Chrome) or instructions (iOS). Layouts are checked in portrait and landscape at phone
    and tablet sizes. Rows are queued in IndexedDB and pushed on reconnect.
+   *Built 2026-12-05 (`feat/mobile-pwa-sync`): hosted at `/ledger/` on the Vercel project,
+   with the cloud relay (`ledger_rows`, see below) as the phone's sync path. Design and what
+   is left: `ledger/docs/MOBILE_PWA.md`.*
 5. **Cloud as the dashboard layer** — the backend ingests reconciled ledgers into
    `ledger_events`, and cloud writes become rows in the cloud's own device ledger. The dashboard
    and status pages read the derived status. The existing inventory pages are moved onto the
    ledger model one at a time.
+   *The relay half is built: `ledger_devices` and `ledger_rows` (migration 013), push own rows
+   and pull by cursor under `/api/v1/ledger`. The table is named `ledger_rows`, not
+   `ledger_events`, because it holds item rows as well as event rows. The dashboard does not
+   read it yet.*
 6. **Dr. Jones's baseline restyled to match** — blocked until the account has push access to
    `sear-labs/raid-ledger-baseline`. The integration branch `integration/jones-acceptance`
    (331 tests green) is waiting there.

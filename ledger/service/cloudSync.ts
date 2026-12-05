@@ -1,0 +1,305 @@
+/**
+ * CloudSync -- the cloud relay transport (plan Phase 4), for any device.
+ *
+ * Written for phones first, but nothing here assumes a browser: the HTTP
+ * client (`fetchImpl`), the token store (`storage`), the clock and the online
+ * flag are all injected, and it imports only ledger/core and service types. The
+ * desktop program's main process can construct it with Node's global fetch,
+ * an absolute `baseUrl`, and a `storage` backed by its own config file, so the
+ * device token never reaches the renderer. In a browser the defaults are
+ * window.localStorage and navigator.onLine; outside one, the token lives in
+ * memory until the caller passes a store.
+ *
+ * A phone has no host and no folder. When it is online it pushes its own rows
+ * to the relay (backend `/api/v1/ledger`) and pulls everyone else's; offline it
+ * does nothing at all, and the ledger keeps working from IndexedDB. Every
+ * decision -- own rows up, others down, no shrinking, no sandbox -- comes from
+ * core/cloudSync.ts, which runs the sync folder's own planner. Merging is the
+ * store's union by event_id. Status is recomputed here, never fetched: the
+ * relay is a mirror of rows, not an authority.
+ *
+ * Credentials: the person signs in once with their cloud account. That access
+ * token is used for one request -- registering this device id -- and then
+ * dropped. What is kept (in `storage`, per device id) is the per-device token
+ * the relay issued, which can push rows for this device only and which an owner
+ * or admin can revoke. Nothing secret is built into the bundle.
+ *
+ * "Last synced to cloud" is written only when a sync reached the relay and
+ * finished: an offline attempt or a failure updates the attempt time and the
+ * error, never the success time.
+ */
+import { batches, planCloudPush, selectCloudPull, type CloudManifest, type CloudRow } from "../core/cloudSync.ts";
+import type { EventRow, ItemRow } from "../core/schema.ts";
+import type { CloudChannel, CloudSyncReport, CloudSyncStatus, ImportRows } from "./types.ts";
+
+/** The subset of Web Storage this needs, so tests can pass a Map-backed one. */
+export interface KeyValueStore {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export interface CloudSyncOptions {
+  /**
+   * The cloud API base: "/api/v1" when served by the cloud app's origin, or an
+   * absolute URL (https://<cloud app>/api/v1) from a desktop main process.
+   */
+  baseUrl: string;
+  deviceId: string;
+  fetchImpl?: typeof fetch;
+  /**
+   * Where the device token, cursor and last-synced time are kept. Defaults to
+   * window.localStorage in a browser; a desktop main process passes one backed
+   * by its config file.
+   */
+  storage?: KeyValueStore;
+  now?: () => number;
+  online?: () => boolean;
+  /** Only a sandbox install may take in a sandbox device's rows. */
+  acceptSandbox?: boolean;
+  /** Rows per push request; the relay caps a request at 2000 rows and 1 MiB. */
+  batchSize?: number;
+  /** Rows per pull page; the relay caps it at 1000. */
+  pageSize?: number;
+}
+
+interface Persisted {
+  token: string;
+  label: string;
+  cursor: number;
+  lastSyncedUtc: string | null;
+  lastAttemptUtc: string | null;
+  lastError: string | null;
+}
+
+const EMPTY: Persisted = { token: "", label: "", cursor: 0, lastSyncedUtc: null, lastAttemptUtc: null, lastError: null };
+
+class RelayError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
+function memoryStorage(): KeyValueStore {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k) => m.get(k) ?? null,
+    setItem: (k, v) => { m.set(k, v); },
+    removeItem: (k) => { m.delete(k); },
+  };
+}
+
+/** window.localStorage in a page; nothing in Node, whose global one is not a page's. */
+function browserStorage(): KeyValueStore | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage ?? null;
+  } catch {
+    return null;                 // blocked by the browser's privacy settings
+  }
+}
+
+function isoSeconds(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+export class CloudSync implements CloudChannel {
+  private readonly base: string;
+  private readonly deviceId: string;
+  private readonly doFetch: typeof fetch;
+  private readonly storage: KeyValueStore;
+  private readonly nowMs: () => number;
+  private readonly isOnline: () => boolean;
+  private readonly acceptSandbox: boolean;
+  private readonly batchSize: number;
+  private readonly pageSize: number;
+  private readonly key: string;
+  private inflight: Promise<CloudSyncReport> | null = null;
+  private requests = 0;
+
+  constructor(opts: CloudSyncOptions) {
+    this.base = opts.baseUrl.replace(/\/+$/, "");
+    this.deviceId = opts.deviceId;
+    this.doFetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a));
+    this.storage = opts.storage ?? browserStorage() ?? memoryStorage();
+    this.nowMs = opts.now ?? (() => Date.now());
+    this.isOnline = opts.online ?? (() => globalThis.navigator?.onLine !== false);
+    this.acceptSandbox = opts.acceptSandbox === true;
+    this.batchSize = opts.batchSize ?? 500;
+    this.pageSize = opts.pageSize ?? 500;
+    this.key = `raid_ledger_cloud:${opts.deviceId}`;
+  }
+
+  // -- persisted state ------------------------------------------------------
+
+  private load(): Persisted {
+    try {
+      const raw = this.storage.getItem(this.key);
+      return raw ? { ...EMPTY, ...(JSON.parse(raw) as Partial<Persisted>) } : { ...EMPTY };
+    } catch {
+      return { ...EMPTY };
+    }
+  }
+
+  private save(patch: Partial<Persisted>): Persisted {
+    const next = { ...this.load(), ...patch };
+    try { this.storage.setItem(this.key, JSON.stringify(next)); } catch { /* storage full or blocked */ }
+    return next;
+  }
+
+  status(): CloudSyncStatus {
+    const s = this.load();
+    return {
+      connected: Boolean(s.token),
+      deviceId: this.deviceId,
+      label: s.label,
+      endpoint: this.base,
+      online: this.isOnline(),
+      lastSyncedUtc: s.lastSyncedUtc,
+      lastAttemptUtc: s.lastAttemptUtc,
+      lastError: s.lastError,
+      cursor: s.cursor,
+      requests: this.requests,
+    };
+  }
+
+  // -- HTTP ---------------------------------------------------------------------
+
+  private async call(path: string, init: RequestInit & { token?: string } = {}): Promise<any> {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (init.body) headers["Content-Type"] = "application/json";
+    if (init.token) headers.Authorization = `Bearer ${init.token}`;
+    let res: Response;
+    this.requests++;
+    try {
+      res = await this.doFetch(`${this.base}${path}`, { ...init, headers });
+    } catch (e) {
+      throw new RelayError(`the cloud is not answering (${(e as Error).message})`, 0);
+    }
+    let body: any = null;
+    try { body = await res.json(); } catch { /* an empty or non-JSON body */ }
+    if (!res.ok) {
+      const detail = typeof body?.detail === "string" ? body.detail
+        : typeof body?.detail?.error === "string" ? body.detail.error
+        : `HTTP ${res.status}`;
+      throw new RelayError(detail, res.status);
+    }
+    return body;
+  }
+
+  // -- connect ------------------------------------------------------------------
+
+  /**
+   * Sign in once and register this device id. The access token lives only for
+   * the length of this call; the device token it buys is what is kept.
+   */
+  async connect(username: string, password: string, label: string): Promise<CloudSyncStatus> {
+    if (!this.isOnline()) throw new Error("this device is offline; connect when it is back online");
+    const login = await this.call("/auth/login", {
+      method: "POST", body: JSON.stringify({ username, password }),
+    });
+    const access = String(login?.access_token ?? "");
+    if (!access) throw new Error("the cloud did not return a session");
+    const device = await this.call("/ledger/devices", {
+      method: "POST", token: access,
+      body: JSON.stringify({ device_id: this.deviceId, label: label.trim() }),
+    });
+    this.save({ token: String(device.token), label: String(device.label ?? label), lastError: null });
+    return this.status();
+  }
+
+  /** Forget the device token here. The rows already pushed stay in the cloud. */
+  disconnect(): void {
+    this.save({ token: "", lastError: null });
+  }
+
+  // -- sync ---------------------------------------------------------------------
+
+  /** One sync at a time: a second call while one runs gets the same result. */
+  sync(local: { items: ItemRow[]; events: EventRow[] }, importRows: ImportRows): Promise<CloudSyncReport> {
+    if (!this.inflight) {
+      this.inflight = this.run(local, importRows).finally(() => { this.inflight = null; });
+    }
+    return this.inflight;
+  }
+
+  private async run(local: { items: ItemRow[]; events: EventRow[] }, importRows: ImportRows): Promise<CloudSyncReport> {
+    const at = isoSeconds(this.nowMs());
+    const report: CloudSyncReport = {
+      ok: false, at, pushed: { items: 0, events: 0 }, duplicates: 0, pushRefused: [],
+      relayCollisions: [], pulled: 0, imported: { items: 0, events: 0 }, collisions: [], skipped: [],
+    };
+    const state = this.load();
+    if (!state.token) {
+      report.error = "this device is not connected to the cloud";
+      return report;
+    }
+    if (!this.isOnline()) {
+      // Not an error: offline is the normal state of a phone in the lab.
+      report.offline = true;
+      report.error = "offline";
+      this.save({ lastAttemptUtc: at });
+      return report;
+    }
+    try {
+      // Push: own rows the relay lacks, decided by the folder's planner.
+      const manifest = await this.manifest(state.token);
+      const push = planCloudPush(this.deviceId, local, manifest);
+      report.pushRefused = push.plan.pushRefused;
+      for (const kind of ["items", "events"] as const) {
+        for (const chunk of batches<ItemRow | EventRow>(push[kind], this.batchSize)) {
+          const r = await this.call("/ledger/rows", {
+            method: "POST", token: state.token, body: JSON.stringify({ [kind]: chunk }),
+          });
+          report.pushed[kind] += Number(r.accepted ?? 0);
+          report.duplicates += Number(r.duplicates ?? 0);
+          report.relayCollisions.push(...((r.collisions ?? []) as string[]));
+        }
+      }
+
+      // Pull: every row after the cursor, a page at a time. The cursor is saved
+      // after each page is in the store, so an interrupted pull resumes there.
+      let cursor = state.cursor;
+      for (;;) {
+        const page = await this.call(`/ledger/rows?since=${cursor}&limit=${this.pageSize}`, { token: state.token });
+        const rows = (page.rows ?? []) as CloudRow[];
+        report.pulled += rows.length;
+        const picked = selectCloudPull(this.deviceId, rows, { acceptSandbox: this.acceptSandbox });
+        report.skipped.push(...picked.skipped);
+        if (picked.items.length || picked.events.length) {
+          const out = await importRows({ items: picked.items, events: picked.events });
+          report.imported.items += out.itemsAdded;
+          report.imported.events += out.eventsAdded;
+          report.collisions.push(...out.collisions);
+        }
+        cursor = Number(page.next_cursor ?? cursor);
+        this.save({ cursor });
+        if (!page.has_more) break;
+      }
+      report.ok = true;
+      this.save({ lastSyncedUtc: at, lastAttemptUtc: at, lastError: null });
+      return report;
+    } catch (e) {
+      const err = e instanceof RelayError ? e : new RelayError((e as Error).message, 0);
+      report.error = err.status === 401
+        ? "the cloud refused this device's token (revoked or replaced); connect again"
+        : err.message;
+      this.save({
+        lastAttemptUtc: at,
+        lastError: report.error,
+        ...(err.status === 401 ? { token: "" } : {}),
+      });
+      return report;
+    }
+  }
+
+  private async manifest(token: string): Promise<CloudManifest> {
+    const body = await this.call("/ledger/devices", { token });
+    const out: Record<string, Record<string, { rows: number; last_seq: number }>> = {};
+    for (const d of (body?.devices ?? []) as { device_id: string; files?: Record<string, { rows: number; last_seq: number }> }[]) {
+      out[d.device_id] = {};
+      for (const [kind, f] of Object.entries(d.files ?? {})) {
+        out[d.device_id][kind] = { rows: Number(f.rows ?? 0), last_seq: Number(f.last_seq ?? 0) };
+      }
+    }
+    return out as CloudManifest;
+  }
+}

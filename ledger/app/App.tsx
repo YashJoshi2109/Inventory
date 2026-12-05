@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Toaster } from "react-hot-toast";
 import {
-  ClipboardList, FlaskConical, HeartPulse, LayoutDashboard, LogOut, Package, QrCode, RefreshCw, ScanLine,
+  ClipboardList, Download, FlaskConical, HeartPulse, LayoutDashboard, LogOut, Package, QrCode, RefreshCw,
+  ScanLine, Share, X,
 } from "lucide-react";
 import {
   AppShell, Badge, Card, CountBadge, MobileNav, MobileNavButton, ShellBanner, Sidebar,
@@ -10,6 +11,7 @@ import {
 } from "@sear/ui";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 import { bootApp, type BootedApp } from "./boot.ts";
+import { useInstall, useOnline } from "./pwa.ts";
 import { NameGate } from "./components/NameGate.tsx";
 import { ScanPanel } from "./components/ScanPanel.tsx";
 import { StatusTable } from "./components/StatusTable.tsx";
@@ -23,6 +25,8 @@ type Tab = "scan" | "status" | "items" | "log" | "sync" | "health";
 
 /** Opportunistic sync (manual §3 rule 5): when the folder is there, every minute. */
 const AUTO_SYNC_MS = 60_000;
+/** The phone's cloud sync: every 30 s while online, and at once on reconnecting. */
+const CLOUD_SYNC_MS = 30_000;
 
 /**
  * Top-level navigation. Six entries: within Hick's and Miller's bound of
@@ -47,6 +51,9 @@ export function App() {
   const [user, setUser] = useState("");
   const [tab, setTab] = useState<Tab>("scan");
   const [theme, setTheme] = useState<Theme>(readTheme);
+  const online = useOnline();
+  const install = useInstall();
+  const [installHidden, setInstallHidden] = useState(false);
 
   useEffect(() => { applyTheme(theme); }, [theme]);
 
@@ -85,6 +92,30 @@ export function App() {
     void once();
     const timer = setInterval(() => void once(), AUTO_SYNC_MS);
     return () => { stopped = true; clearInterval(timer); };
+  }, [booted, refresh]);
+
+  // The phone's cloud relay. Never awaited by anything the person does: a scan
+  // is committed to IndexedDB first and the sync catches up when it can.
+  useEffect(() => {
+    if (!booted || !booted.service.canCloudSync()) return;
+    let stopped = false;
+    const once = async () => {
+      const s = booted.service.cloudStatus();
+      if (stopped || !s?.connected || !s.online) return;
+      const r = await booted.service.syncCloud().catch(() => null);
+      if (!stopped && r && (r.imported.items || r.imported.events)) await refresh();
+    };
+    void once();
+    const timer = setInterval(() => void once(), CLOUD_SYNC_MS);
+    const onVisible = () => { if (document.visibilityState === "visible") void once(); };
+    window.addEventListener("online", once);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      window.removeEventListener("online", once);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [booted, refresh]);
 
   const toggleTheme = () => setTheme(theme === "dark" ? "light" : "dark");
@@ -144,6 +175,7 @@ export function App() {
                   </p>
                 </div>
                 <TopBarIconButton
+                  className="touch-target"
                   aria-label="Change user"
                   title="Change user"
                   onClick={() => setUser("")}
@@ -177,10 +209,16 @@ export function App() {
       }
       topbar={
         <TopBar title={current.title} titleAs="p">
-          <Badge variant={booted.degraded ? "warning" : "success"} dot className="hidden sm:inline-flex">
-            {booted.degraded ? "No host · browser only" : "Offline · host connected"}
-          </Badge>
-          <ThemeToggle theme={theme} onToggle={toggleTheme} />
+          {booted.pwa ? (
+            <Badge variant={online ? "success" : "warning"} dot className="hidden sm:inline-flex">
+              {online ? "Online · cloud sync" : "Offline · on this device"}
+            </Badge>
+          ) : (
+            <Badge variant={booted.degraded ? "warning" : "success"} dot className="hidden sm:inline-flex">
+              {booted.degraded ? "No host · browser only" : "Offline · host connected"}
+            </Badge>
+          )}
+          <ThemeToggle theme={theme} onToggle={toggleTheme} className="touch-target" />
           <div className="hidden lg:flex items-center gap-3">
             <div className="text-right leading-tight">
               <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>Scanning as</p>
@@ -193,12 +231,18 @@ export function App() {
         </TopBar>
       }
       banner={
-        booted.hostMeta?.demoMode && (
+        booted.hostMeta?.demoMode ? (
           <ShellBanner tone="warning" icon={<FlaskConical size={13} aria-hidden="true" />}>
             DEMO MODE — everything you do here is written to <code>data-demo/</code>. The real
             ledgers are untouched. Close and reopen without <code>--demo</code> for the real thing.
           </ShellBanner>
-        )
+        ) : booted.pwa && !installHidden && (install.canPrompt || install.iosInstructions) ? (
+          <InstallBanner
+            canPrompt={install.canPrompt}
+            onInstall={() => void install.prompt()}
+            onDismiss={() => setInstallHidden(true)}
+          />
+        ) : null
       }
       mobileNav={
         <MobileNav>
@@ -248,8 +292,51 @@ export function App() {
           storeMeta={storeMeta}
           report={booted.report}
           degraded={booted.degraded}
+          phone={booted.pwa ? { persistence: booted.persistence, cloud: booted.service.cloudStatus() } : null}
         />
       )}
     </AppShell>
+  );
+}
+
+/**
+ * Install the phone build. Chrome and Edge (Android, desktop) offer a real
+ * prompt; iOS has none, so it gets the two taps that do the same thing.
+ */
+function InstallBanner({ canPrompt, onInstall, onDismiss }: {
+  canPrompt: boolean;
+  onInstall: () => void;
+  onDismiss: () => void;
+}) {
+  const dismiss = (
+    <button type="button" onClick={onDismiss} aria-label="dismiss install hint"
+            className="ui-focus inline-flex items-center justify-center rounded-lg shrink-0"
+            style={{ minWidth: 44, minHeight: 44 }}>
+      <X size={16} aria-hidden="true" />
+    </button>
+  );
+  if (canPrompt) {
+    return (
+      <ShellBanner icon={<Download size={13} aria-hidden="true" />} action={
+        <span className="flex items-center gap-1">
+          <button type="button" onClick={onInstall} data-testid="install-app"
+                  className="ui-focus rounded-lg px-3 font-semibold"
+                  style={{ minHeight: 44, background: "var(--accent)", color: "#fff" }}>
+            Install
+          </button>
+          {dismiss}
+        </span>
+      }>
+        Install the ledger on this device: it opens and records scans with no network.
+      </ShellBanner>
+    );
+  }
+  return (
+    <ShellBanner icon={<Share size={13} aria-hidden="true" />} action={dismiss}>
+      <span data-testid="ios-install">
+        To install on iPhone or iPad: tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>.
+        It then opens and records scans with no network.
+      </span>
+    </ShellBanner>
   );
 }
