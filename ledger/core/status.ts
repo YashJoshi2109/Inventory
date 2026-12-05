@@ -1,21 +1,46 @@
 /**
  * THE STATUS ALGORITHM.
  *
- * A pure function of the ledgers. This is the single implementation used by
- * Cloud mode and Offline mode alike; there is deliberately no server-side
- * twin, because two implementations would drift and status would stop being
- * reproducible.
- *
- * Manual section 1: "Status is computed, never stored authoritatively. Fix the
- * algorithm and history retroactively improves."
+ * A pure function of the ledgers: (items, every event log, corrections) ->
+ * status table. TEAM_INSTRUCTIONS_INVENTORY.md section 4 is the specification,
+ * and the Python reference (raid-ledger-baseline, inventory_ledger/
+ * status_algorithm.py `replay`) is the behaviour this ports rule for rule. The
+ * golden fixtures are run through both engines by `npm run crossvalidate`.
  *
  * Purity is load-bearing: no clock reads, no randomness, no I/O. Identical
  * input always produces identical output, which is what lets two instances
  * converge after a sync without coordinating.
  *
+ * Output `status` is the contract vocabulary:
+ *
+ *     on-shelf-<location code>   a barcode placement
+ *     in-zone-<location code>    an RFID observation
+ *     checked-out-by-<user>
+ *     conflict                   two stations disagree inside the ambiguity window
+ *     unknown                    never seen, returned unplaced, seen unpaired,
+ *                                counted missing, retired, or lost by the reader
+ *
+ * and `confidence` is one of
+ *
+ *     high       a barcode placement and the reader agree
+ *     medium     one source, nothing against it
+ *     low        an unpaired or unconfirmed scan, or a conflict
+ *     disputed   barcode and RFID disagree; the newer one is shown
+ *
+ * Deliberate divergences from the reference, each a correctness improvement
+ * that changes nothing for input the reference handles correctly:
+ *   - an unparseable datetime_utc quarantines the row (`malformed`) instead of
+ *     sorting it to 1970 where it could fabricate a conflict;
+ *   - an item_id `add`ed on two devices is reported as an `id-collision`
+ *     conflict rather than silently keeping the first;
+ *   - `count` (this program's cycle-count scan) reads as a placement at the
+ *     counted place, which is what the reference writes for the same scan;
+ *   - a sub-threshold RFID observation that is an item's only event leaves it
+ *     "never seen" (the reference raises KeyError there).
+ *
  * Complexity is one sort plus one linear pass with Map lookups.
  */
-import { isAuthoritativeCommand, type EventRow, type ItemRow } from "./schema.ts";
+import { type EventRow, type ItemRow } from "./schema.ts";
 import { normalizeEventRow, parseTimestamp, sortEvents } from "./normalize.ts";
 import { buildRegistry } from "./registry.ts";
 import { buildCorrections, type CorrectionWarning } from "./corrections.ts";
@@ -26,14 +51,12 @@ export interface StatusConfig {
   ambiguitySeconds: number;
   /** Location code to human label, e.g. LOC-BACK-A1 -> "Back shelves A-1". */
   locations: Record<string, string>;
+  /** RFID observations below this confidence (0..1) make no claim. Default 0. */
+  rfidMinConfidence?: number;
 }
 
-export type StatusKind =
-  | "on-shelf" | "checked-out" | "in-zone" | "returned"
-  | "seen" | "conflict" | "retired" | "unknown";
-
-export type Confidence =
-  | "confirmed" | "inferred" | "unconfirmed" | "disputed" | "conflict";
+export type StatusSource = "barcode" | "rfid" | "count" | "";
+export type Confidence = "high" | "medium" | "low" | "disputed" | "";
 
 export interface StatusRow {
   item_id: string;
@@ -42,22 +65,31 @@ export interface StatusRow {
   gtin: string;
   serial_number: string;
   epc: string;
-  status: StatusKind;
+  /** Contract vocabulary: on-shelf-X | checked-out-by-N | in-zone-Y | conflict | unknown. */
+  status: string;
+  /** Human sentence; the reference calls it `state`. */
   status_label: string;
   location: string;
-  source: "barcode" | "rfid" | "";
+  source: StatusSource;
   confidence: Confidence;
+  conflict: boolean;
+  /** The reader's last confidence for this item, 0..1, or null. */
   rfid_confidence: number | null;
   last_event_id: string;
   last_seen_utc: string;
   last_user: string;
 }
 
-export type ConflictType = "ambiguity-window" | "rfid-disputed" | "id-collision";
+/** conflict: ambiguity window. disputed: barcode vs RFID. id-collision: one item_id minted twice. */
+export type ConflictKind = "conflict" | "disputed" | "id-collision";
 
+/** One entry of the admin conflict queue. Computed, never stored. */
 export interface Conflict {
-  type: ConflictType;
+  kind: ConflictKind;
   item_id: string;
+  description: string;
+  /** The events an admin chooses between. Resolution voids every other one. */
+  event_ids: string[];
   events: EventRow[];
   detail: string;
 }
@@ -70,13 +102,13 @@ export interface StatusInput {
 
 export interface StatusResult {
   rows: StatusRow[];
+  /** The conflict queue, in item order. */
   conflicts: Conflict[];
   unknownScans: EventRow[];
   /**
    * Rows whose datetime_utc is not in the contract format. They are kept out of
-   * the state walk -- a malformed timestamp sorts arbitrarily, so letting such a
-   * row through could overwrite a correct current status -- and surfaced here so
-   * someone fixes the row instead of trusting a status it quietly corrupted.
+   * the replay and surfaced here so someone fixes the row instead of trusting a
+   * status it quietly corrupted.
    */
   malformed: EventRow[];
   warnings: CorrectionWarning[];
@@ -85,61 +117,23 @@ export interface StatusResult {
     voided: number;
     amended: number;
     algorithmVersion: number;
-    /**
-     * event_type values encountered that are outside the contract enum, e.g.
-     * the baseline's "serial". Surfaced so the UI can say so rather than
-     * pretending the ledger was clean.
-     */
+    /** event_type values outside the contract enum, e.g. the baseline's "serial". */
     nonContractEventTypes: string[];
   };
 }
 
-/** Mutable per-item accumulator used during the single pass. */
-interface Acc {
-  status: StatusKind;
-  label: string;
-  location: string;
-  source: "barcode" | "rfid" | "";
-  confidence: Confidence;
-  rfidConfidence: number | null;
-  lastEventId: string;
-  lastSeen: string;
-  lastUser: string;
-  /** Last authoritative assertion, for ambiguity-window and dispute detection. */
-  lastAuthTs: number;
-  lastAuthDevice: string;
-  lastAuthCommand: string;
-  lastAuthEvent: EventRow | null;
-  lastBarcodeLocation: string;
-  conflicted: boolean;
-}
-
-function newAcc(): Acc {
-  return {
-    status: "unknown", label: "never seen", location: "", source: "",
-    confidence: "unconfirmed", rfidConfidence: null,
-    lastEventId: "", lastSeen: "", lastUser: "",
-    lastAuthTs: Number.NaN, lastAuthDevice: "", lastAuthCommand: "",
-    lastAuthEvent: null, lastBarcodeLocation: "", conflicted: false,
-  };
-}
-
+/** Barcode commands that assert where an item is. */
+const AUTHORITATIVE = new Set(["place", "checkout", "return", "missing"]);
 /** Contract event types that carry an item identifier. */
 const IDENTIFIER_TYPES = new Set(["gtin", "epc", "observation"]);
 /** Contract event types that arm state or correct history rather than move an item. */
 const CONTROL_TYPES = new Set(["location", "command", "correction", "confirmation"]);
 
 /**
- * Does this row carry an item identifier?
- *
- * The contract's seven event types are exhaustive (manual section 2.2), but
- * real ledgers contain types outside it — Jones's own baseline writes
- * event_type=serial for any code that is neither a location, a valid GTIN, nor
- * a 24-hex EPC. We never EMIT such a type, but we must not silently drop rows
- * that carry one: a swallowed row is an item that quietly stops being tracked.
- * So anything that is not a known control type is treated as an identifier
- * scan, resolved against the registry, and surfaced as an unknown scan if it
- * resolves to nothing.
+ * Does this row carry an item identifier? Anything that is not a known control
+ * type is treated as an identifier scan -- the baseline writes
+ * event_type=serial, and a swallowed row is an item that quietly stops being
+ * tracked.
  */
 function bearsItem(eventType: string): boolean {
   if (IDENTIFIER_TYPES.has(eventType)) return true;
@@ -147,185 +141,309 @@ function bearsItem(eventType: string): boolean {
   return eventType !== "";
 }
 
+/** An observation's confidence as 0..1, or null. Readers write 0..1; older rows 0..100. */
+export function rfidConfidence(value: string): number | null {
+  if ((value ?? "").trim() === "") return null;
+  const c = Number(value);
+  if (!Number.isFinite(c)) return null;
+  return c > 1 ? c / 100 : c;
+}
+
+type Outcome = [string, string];
+
+function outcomeOf(ev: EventRow): Outcome {
+  const cmd = ev.command_context;
+  if (cmd === "checkout") return ["checkout", ev.user || "?"];
+  if (cmd === "place" || cmd === "missing") return [cmd, ev.location_context.toUpperCase()];
+  return [cmd, ""];
+}
+
+/**
+ * Do two barcode outcomes contradict each other? place/take do; two placements
+ * on the same shelf, or a return then a placement, do not.
+ */
+export function opposed(a: Outcome, b: Outcome): boolean {
+  const [ka, kb] = [a[0], b[0]];
+  if (ka === "checkout" || kb === "checkout") {
+    if (ka === kb) return a[1] !== b[1];
+    const pair = new Set([ka, kb]);
+    return !(pair.size === 2 && pair.has("checkout") && pair.has("missing"));
+  }
+  if (ka === "place" && kb === "place") return a[1] !== b[1];
+  if ((ka === "place" && kb === "missing") || (ka === "missing" && kb === "place")) {
+    return a[1] === b[1];
+  }
+  return false;
+}
+
+interface Fact { idx: number; ev: EventRow }
+interface BarcodeFact extends Fact { low: boolean }
+interface Recent { ts: number; dev: string; out: Outcome; ev: EventRow }
+
+interface ItemState {
+  bc: BarcodeFact | null;
+  rf: Fact | null;
+  lost: Fact | null;
+  recent: Recent[];
+  pairs: [EventRow, EventRow][];
+  pairTs: number;
+  last: EventRow | null;
+}
+
+interface Blend {
+  status: string;
+  label: string;
+  location: string;
+  source: StatusSource;
+  confidence: Confidence;
+  dispute?: { ids: string[]; events: EventRow[]; detail: string };
+}
+
 export function computeStatus(input: StatusInput): StatusResult {
   const { config } = input;
-  const locLabel = (code: string) =>
-    config.locations[code] ?? config.locations[code.toUpperCase()] ?? code;
+  const windowMs = config.ambiguitySeconds * 1000;
+  const minConf = config.rfidMinConfidence ?? 0;
+
+  const names = new Map<string, string>();
+  for (const [code, label] of Object.entries(config.locations)) {
+    names.set(code.trim().toUpperCase(), label);
+  }
+  const name = (code: string): string | undefined => names.get((code ?? "").toUpperCase());
 
   const registry = buildRegistry(input.items);
-  const corrections = buildCorrections(input.events);
+  const ordered = sortEvents(input.events.map(normalizeEventRow));
+  const corrections = buildCorrections(ordered);
 
-  const normalized = input.events.map(normalizeEventRow);
-
-  // Confirmation rows supply context for an earlier unconfirmed event.
-  const confirmations = new Map<string, EventRow>();
-  for (const row of normalized) {
-    if (row.event_type === "confirmation" && row.value) confirmations.set(row.value, row);
-  }
-
-  const ordered = sortEvents(normalized);
-  const accs = new Map<string, Acc>();
-  const conflicts: Conflict[] = [];
+  const state = new Map<string, ItemState>();
   const unknownScans: EventRow[] = [];
   const malformed: EventRow[] = [];
   const nonContractTypes = new Set<string>();
   let considered = 0;
   let amended = 0;
 
-  for (const raw of ordered) {
-    if (!bearsItem(raw.event_type)) continue;
-    if (!IDENTIFIER_TYPES.has(raw.event_type)) nonContractTypes.add(raw.event_type);
+  for (let idx = 0; idx < ordered.length; idx++) {
+    const raw = ordered[idx];
+    const et = raw.event_type;
+    if (!bearsItem(et)) continue;
     if (corrections.voided.has(raw.event_id)) continue;
+    if (!IDENTIFIER_TYPES.has(et)) nonContractTypes.add(et);
 
-    let row = corrections.apply(raw);
-    if (row !== raw) amended++;
+    if (!Number.isFinite(parseTimestamp(raw.datetime_utc))) { malformed.push(raw); continue; }
 
-    // A confirmation supplies the context an unpaired scan lacked.
-    const confirmation = confirmations.get(row.event_id);
-    if (confirmation) {
-      row = {
-        ...row,
-        location_context: confirmation.location_context || row.location_context,
-        command_context: confirmation.command_context || row.command_context,
-      };
-    }
+    let ev = corrections.apply(raw);
+    if (corrections.amendments.has(raw.event_id)) amended++;
 
-    // Quarantine before anything is mutated: the sort above used the raw string,
-    // so an unreadable timestamp may have landed this row after real history.
-    const ts = parseTimestamp(row.datetime_utc);
-    if (!Number.isFinite(ts)) { malformed.push(row); continue; }
-
-    const item = registry.resolve(row.value);
-    if (!item) { unknownScans.push(row); continue; }
+    const item = registry.resolve(ev.value);
+    if (!item) { unknownScans.push(raw); continue; }
     considered++;
 
-    const acc = accs.get(item.item_id) ?? newAcc();
-    accs.set(item.item_id, acc);
-
-    const cmd = row.command_context;
-    const isRfid = row.event_type === "observation";
-
-    // Ambiguity window: opposing authoritative events from DIFFERENT devices.
-    if (isAuthoritativeCommand(cmd) && acc.lastAuthEvent
-        && acc.lastAuthDevice && acc.lastAuthDevice !== row.device_id
-        && isAuthoritativeCommand(acc.lastAuthCommand)
-        && acc.lastAuthCommand !== cmd
-        && Number.isFinite(ts) && Number.isFinite(acc.lastAuthTs)
-        && Math.abs(ts - acc.lastAuthTs) <= config.ambiguitySeconds * 1000) {
-      acc.conflicted = true;
-      conflicts.push({
-        type: "ambiguity-window",
-        item_id: item.item_id,
-        events: [acc.lastAuthEvent, row],
-        detail: `'${acc.lastAuthCommand}' on ${acc.lastAuthDevice} and '${cmd}' on `
-              + `${row.device_id} within ${config.ambiguitySeconds}s`,
-      });
+    let st = state.get(item.item_id);
+    if (!st) {
+      st = { bc: null, rf: null, lost: null, recent: [], pairs: [], pairTs: 0, last: null };
+      state.set(item.item_id, st);
     }
 
-    if (isRfid) {
-      const zone = row.location_context;
-      // An RFID observation contradicting a known barcode location is disputed.
-      if (acc.lastBarcodeLocation && zone && zone !== acc.lastBarcodeLocation) {
-        conflicts.push({
-          type: "rfid-disputed",
-          item_id: item.item_id,
-          events: acc.lastAuthEvent ? [acc.lastAuthEvent, row] : [row],
-          detail: `RFID sees ${zone}; last barcode said ${acc.lastBarcodeLocation}`,
-        });
-        acc.confidence = "disputed";
+    if (et === "observation") {
+      if (ev.notes.trim().toLowerCase() === "lost") {
+        st.rf = null;
+        st.lost = { idx, ev };
       } else {
-        acc.confidence = "inferred";
+        const conf = rfidConfidence(ev.confidence);
+        if (conf !== null && conf < minConf) continue;   // not confident: no claim
+        st.rf = { idx, ev };
       }
-      const numeric = Number(row.confidence);
-      acc.status = "in-zone";
-      acc.label = zone ? `in ${locLabel(zone)}` : "in an unknown zone";
-      acc.location = zone;
-      acc.source = "rfid";
-      acc.rfidConfidence = row.confidence !== "" && Number.isFinite(numeric) ? numeric : null;
-      acc.lastUser = row.user || row.reader_id;
-    } else if (cmd === "checkout") {
-      acc.status = "checked-out";
-      acc.label = `checked out by ${row.user || "?"}`;
-      acc.location = "";
-      acc.source = "barcode";
-      acc.confidence = "confirmed";
-      acc.lastBarcodeLocation = "";
-      acc.lastUser = row.user;
-    } else if (cmd === "return") {
-      acc.status = "returned";
-      acc.label = "returned (unplaced)";
-      acc.location = "";
-      acc.source = "barcode";
-      acc.confidence = "confirmed";
-      acc.lastBarcodeLocation = "";
-      acc.lastUser = row.user;
-    } else if (row.location_context) {
-      const loc = row.location_context;
-      acc.status = "on-shelf";
-      acc.label = `on ${locLabel(loc)}`;
-      acc.location = loc;
-      acc.source = "barcode";
-      acc.confidence = "confirmed";
-      acc.lastBarcodeLocation = loc;
-      acc.lastUser = row.user;
     } else {
-      // Unpaired scan. Seen, but we do NOT guess where.
-      acc.status = "seen";
-      acc.label = "seen (location unknown)";
-      acc.location = "";
-      acc.source = "barcode";
-      acc.confidence = "unconfirmed";
-      acc.lastUser = row.user;
-    }
+      let cmd = ev.command_context;
+      if (cmd === "count") cmd = "place";                // a count saw it at the counted place
+      if (!cmd && ev.location_context) cmd = "place";    // a context with no command is a placement
+      if (cmd !== ev.command_context) ev = { ...ev, command_context: cmd };
 
-    if (isAuthoritativeCommand(cmd) || isRfid) {
-      acc.lastAuthTs = ts;
-      acc.lastAuthDevice = row.device_id;
-      acc.lastAuthCommand = cmd;
-      acc.lastAuthEvent = row;
+      if (AUTHORITATIVE.has(cmd)) {
+        const ts = parseTimestamp(ev.datetime_utc);
+        const out = outcomeOf(ev);
+        const dev = ev.device_id;
+        const recent = st.recent.filter((r) => ts - r.ts <= windowMs);
+        const rivals = recent.filter((r) => r.dev !== dev && opposed(r.out, out));
+        if (rivals.length) {
+          for (const r of rivals) st.pairs.push([r.ev, ev]);
+          st.pairTs = ts;
+        } else if (st.pairs.length && ts - st.pairTs > windowMs) {
+          st.pairs = [];                                 // a later, unambiguous event settles it
+        }
+        recent.push({ ts, dev, out, ev });
+        st.recent = recent;
+      }
+      if (!cmd) {
+        // Unpaired: seen, but it says nothing about where. The last barcode
+        // fact stands, with its uncertainty widened.
+        st.bc = st.bc ? { ...st.bc, low: true } : { idx, ev, low: true };
+      } else {
+        const unconfirmed = raw.notes.toLowerCase().includes("unconfirmed")
+          && !corrections.confirmations.has(raw.event_id);
+        st.bc = { idx, ev, low: unconfirmed };
+      }
     }
-    acc.lastEventId = row.event_id;
-    acc.lastSeen = row.datetime_utc;
+    st.last = ev;
   }
 
-  // An item_id minted on two devices is two records wearing one name. Status
-  // still shows the latest row, but the item is a conflict until an admin picks.
-  for (const collision of registry.collisions) {
-    const acc = accs.get(collision.item_id) ?? newAcc();
-    accs.set(collision.item_id, acc);
-    acc.conflicted = true;
-    conflicts.push({
-      type: "id-collision",
-      item_id: collision.item_id,
-      events: [],
-      detail: `created independently on ${collision.devices.join(" and ")}`,
-    });
-  }
+  const barcodeState = (ev: EventRow): string => {
+    const cmd = ev.command_context;
+    const loc = ev.location_context;
+    if (cmd === "checkout") return `checked out by ${ev.user || "?"}`;
+    if (cmd === "return") return "returned (unplaced)";
+    if (cmd === "missing") return `missing from ${name(loc) || loc} (cycle count)`;
+    if (cmd === "place") return `on ${name(loc) || loc}`;
+    return "seen (location unknown)";
+  };
 
+  const fromBarcode = (bc: BarcodeFact): Blend => {
+    const { ev, low } = bc;
+    const cmd = ev.command_context;
+    const loc = ev.location_context;
+    const out: Blend = {
+      status: "unknown", label: barcodeState(ev), location: "", source: "barcode",
+      confidence: low ? "low" : "medium",
+    };
+    if (cmd === "checkout") out.status = `checked-out-by-${ev.user || "?"}`;
+    else if (cmd === "place") { out.status = `on-shelf-${loc}`; out.location = loc; }
+    else if (cmd === "missing") out.source = "count";
+    return out;
+  };
+
+  const fromRfid = (rf: Fact): Blend => {
+    const code = rf.ev.location_context.trim();
+    const label = !code ? "unknown zone" : (name(code) || `${code} (unknown location code)`);
+    return {
+      status: code ? `in-zone-${code}` : "unknown", label: `in ${label}`,
+      location: code, source: "rfid", confidence: "medium",
+    };
+  };
+
+  /**
+   * Barcode and RFID into one answer (section 4, "Blend RFID observations").
+   * Agreement corroborates (high); contradiction shows the newer event as
+   * `disputed` and queues the pair. A barcode fact with no place (returned,
+   * seen unpaired) takes its place from the reader.
+   */
+  const blend = (st: ItemState): Blend | null => {
+    const { bc, rf, lost } = st;
+    if (!rf) {
+      if (lost && (!bc || lost.idx > bc.idx)) {
+        return { status: "unknown", label: "not detected", location: "", source: "rfid", confidence: "medium" };
+      }
+      return bc ? fromBarcode(bc) : null;
+    }
+    if (!bc) return fromRfid(rf);
+    const b = fromBarcode(bc);
+    const r = fromRfid(rf);
+    const cmd = bc.ev.command_context;
+    const zone = r.location.toUpperCase();
+    if (cmd === "place" && b.location.toUpperCase() === zone) {
+      return { ...(bc.idx > rf.idx ? b : r), confidence: "high" };
+    }
+    const contradicts = cmd === "place" || cmd === "checkout"
+      || (cmd === "missing" && bc.ev.location_context.toUpperCase() === zone);
+    if (!contradicts) return { ...r, confidence: rf.idx > bc.idx ? "medium" : "low" };
+    return {
+      ...(bc.idx > rf.idx ? b : r),
+      confidence: "disputed",
+      dispute: {
+        ids: [bc.ev.event_id, rf.ev.event_id],
+        events: [bc.ev, rf.ev],
+        detail: `barcode: ${b.label}; rfid: ${r.label}`,
+      },
+    };
+  };
+
+  const collided = new Map(registry.collisions.map((c) => [c.item_id, c.devices]));
   const rows: StatusRow[] = [];
+  const conflicts: Conflict[] = [];
   const itemsSorted = [...registry.byItemId].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
   for (const [itemId, item] of itemsSorted) {
-    const acc = accs.get(itemId) ?? newAcc();
-    const retired = item.action === "retire";
-    rows.push({
+    const row: StatusRow = {
       item_id: itemId,
       description: item.description,
       category: item.category,
       gtin: item.gtin,
       serial_number: item.serial_number,
       epc: item.epc,
-      status: retired ? "retired" : acc.conflicted ? "conflict" : acc.status,
-      status_label: retired
-        ? "RETIRED"
-        : acc.conflicted ? "conflict — awaiting admin review" : acc.label,
-      location: acc.location,
-      source: acc.source,
-      confidence: acc.conflicted ? "conflict" : acc.confidence,
-      rfid_confidence: acc.rfidConfidence,
-      last_event_id: acc.lastEventId,
-      last_seen_utc: acc.lastSeen,
-      last_user: acc.lastUser,
-    });
+      status: "unknown",
+      status_label: "never seen",
+      location: "",
+      source: "",
+      confidence: "",
+      conflict: false,
+      rfid_confidence: null,
+      last_event_id: "",
+      last_seen_utc: "",
+      last_user: "",
+    };
+    const st = state.get(itemId);
+    if (st?.last) {
+      row.last_event_id = st.last.event_id;
+      row.last_seen_utc = st.last.datetime_utc;
+      row.last_user = st.last.user || st.last.reader_id;
+      row.rfid_confidence = st.rf ? rfidConfidence(st.rf.ev.confidence) : null;
+      const b = blend(st);
+      if (b) {
+        row.status = b.status;
+        row.status_label = b.label;
+        row.location = b.location;
+        row.source = b.source;
+        row.confidence = b.confidence;
+      }
+      if (st.pairs.length) {
+        const ids: string[] = [];
+        const events: EventRow[] = [];
+        const sides: string[] = [];
+        for (const pair of st.pairs) {
+          for (const e of pair) {
+            if (!ids.includes(e.event_id)) { ids.push(e.event_id); events.push(e); }
+            const side = `${barcodeState(e)} (${e.device_id})`;
+            if (!sides.includes(side)) sides.push(side);
+          }
+        }
+        row.status = "conflict";
+        row.conflict = true;
+        row.location = "";
+        row.confidence = "low";
+        row.source = "barcode";
+        row.status_label = "conflict: " + sides.join(" vs ");
+        conflicts.push({
+          kind: "conflict", item_id: itemId, description: item.description,
+          event_ids: ids, events, detail: row.status_label,
+        });
+      } else if (b?.dispute) {
+        conflicts.push({
+          kind: "disputed", item_id: itemId, description: item.description,
+          event_ids: b.dispute.ids, events: b.dispute.events, detail: b.dispute.detail,
+        });
+      }
+    }
+
+    // An item_id minted on two devices is two records wearing one name.
+    const devices = collided.get(itemId);
+    if (devices) {
+      row.status = "conflict";
+      row.conflict = true;
+      row.location = "";
+      row.confidence = "low";
+      row.status_label = `conflict: item id created independently on ${devices.join(" and ")}`;
+      conflicts.push({
+        kind: "id-collision", item_id: itemId, description: item.description,
+        event_ids: [], events: [],
+        detail: `created independently on ${devices.join(" and ")}`,
+      });
+    }
+
+    if (item.action === "retire") {
+      row.status = "unknown";
+      row.status_label = "RETIRED";
+      row.location = "";
+      row.conflict = false;
+    }
+    rows.push(row);
   }
 
   return {
@@ -342,4 +460,17 @@ export function computeStatus(input: StatusInput): StatusResult {
       nonContractEventTypes: [...nonContractTypes].sort(),
     },
   };
+}
+
+/** Columns of the informational `status_*.csv` snapshot (manual section 3 rule 4). */
+export const STATUS_SNAPSHOT_COLUMNS = [
+  "item_id", "description", "status", "confidence", "last_event_id",
+  "last_seen_utc", "last_user", "status_label", "location", "source",
+] as const;
+
+/** Status rows as string records for the snapshot CSV. */
+export function statusSnapshotRows(rows: readonly StatusRow[]): Record<string, string>[] {
+  return rows.map((r) => Object.fromEntries(
+    STATUS_SNAPSHOT_COLUMNS.map((c) => [c, String(r[c] ?? "")]),
+  ));
 }

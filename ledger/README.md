@@ -169,10 +169,12 @@ populated folder to a second laptop without changing it will mint clashing event
 | 1 | Schemas, versioning, status algorithm | Complete |
 | 2 | Offline runtime, packaging, e2e proof | Code complete; Windows zip and cable tests not yet witnessed |
 | 3 | Cloud dashboard reading the same ledgers | Not started |
-| 4 | Merge preview, conflict queue, admin PIN, reconciled checkpoints | Not started |
+| 4 | Sync folder, conflict queue, admin PIN, reconciled checkpoints | Code complete; two physical laptops not yet witnessed |
 
-Conflicts are already **detected** by the status algorithm (`ambiguity-window`,
-`rfid-disputed`, `id-collision`) and surfaced in the health panel. What does not exist yet
-is the admin workflow to **resolve** them, the shared-folder sync, and checkpoint
-publishing. Those are Gate 4. See [`ACCEPTANCE.md`](ACCEPTANCE.md) for the test-by-test
-position.
+Gate 4 adds the **Sync** tab: the shared folder (own files pushed, never shrunk, copied
+atomically, a manifest row with `last_seq` per upload; everyone else's files pulled), the
+conflict queue with PIN resolution, PIN-gated void and amend, and reconciled checkpoints that
+a fresh or stale install bootstraps from. The sync decisions are pure functions in
+`core/sync.ts`, carried out by `host.py` today and by `node/folderSync.ts` for the desktop
+shell. Set the admin PIN with `InventoryLedger --set-admin-pin` (prompted, salted PBKDF2 in
+`config.ini`). See [`ACCEPTANCE.md`](ACCEPTANCE.md) for the test-by-test position.

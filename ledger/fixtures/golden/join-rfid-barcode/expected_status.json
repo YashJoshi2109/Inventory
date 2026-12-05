@@ -1,5 +1,6 @@
 {
   "description": "Acceptance test 10 — the join. The item is registered with a GTIN and no EPC. An RFID observation carrying SGTIN-96 3074257BF40C0E4000001A85 decodes to GTIN 00614141123452 and resolves to the same ITM-0042, producing one unified history across barcode and RFID.",
+  "referenceDivergence": "the item master labels the serial SN-6789 and the SGTIN-96 carries 6789; ours joins on the serial digits, the reference requires an exact string and reports the read as an unknown scan",
   "rows": [
     {
       "item_id": "ITM-0042",
@@ -8,11 +9,12 @@
       "gtin": "00614141123452",
       "serial_number": "SN-6789",
       "epc": "",
-      "status": "in-zone",
+      "status": "in-zone-LOC-BACK-A1",
       "status_label": "in Back shelves A-1",
       "location": "LOC-BACK-A1",
       "source": "rfid",
-      "confidence": "inferred",
+      "confidence": "high",
+      "conflict": false,
       "rfid_confidence": 0.87,
       "last_event_id": "RDR01-000001",
       "last_seen_utc": "2026-07-05T14:30:00Z",

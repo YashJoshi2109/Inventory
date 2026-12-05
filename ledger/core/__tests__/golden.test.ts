@@ -9,15 +9,7 @@ import type { EventRow, ItemRow } from "../schema.ts";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const GOLDEN = join(HERE, "..", "..", "fixtures", "golden");
 
-const CONFIG: StatusConfig = {
-  ambiguitySeconds: 10,
-  locations: {
-    "LOC-BACK-A1": "Back shelves A-1",
-    "LOC-BACK-B2": "Back shelves B-2",
-    "LOC-BACK-C3": "Back shelves C-3",
-    "LOC-BACK-D4": "Back shelves D-4",
-  },
-};
+const CONFIG: StatusConfig = JSON.parse(readFileSync(join(GOLDEN, "config.json"), "utf8"));
 
 function loadDir(dir: string) {
   const items: ItemRow[] = [];
@@ -37,7 +29,7 @@ const scenarios = existsSync(GOLDEN)
 
 describe("golden fixtures", () => {
   it("finds fixture scenarios on disk", () => {
-    expect(scenarios.length).toBeGreaterThanOrEqual(4);
+    expect(scenarios.length).toBeGreaterThanOrEqual(19);
   });
 
   for (const name of scenarios) {
@@ -49,7 +41,7 @@ describe("golden fixtures", () => {
 
       expect(actual.rows).toEqual(expected.rows);
       if (expected.conflicts !== undefined) {
-        expect(actual.conflicts.map((c) => ({ type: c.type, item_id: c.item_id })))
+        expect(actual.conflicts.map((c) => ({ kind: c.kind, item_id: c.item_id, event_ids: c.event_ids })))
           .toEqual(expected.conflicts);
       }
       if (expected.unknownScanCount !== undefined) {
@@ -63,7 +55,7 @@ describe("golden fixtures", () => {
       const forward = computeStatus({ items, events, config: CONFIG });
       const reversed = computeStatus({ items, events: [...events].reverse(), config: CONFIG });
       expect(reversed.rows).toEqual(forward.rows);
-      expect(reversed.conflicts.map((c) => c.type)).toEqual(forward.conflicts.map((c) => c.type));
+      expect(reversed.conflicts.map((c) => c.event_ids)).toEqual(forward.conflicts.map((c) => c.event_ids));
     });
   }
 });

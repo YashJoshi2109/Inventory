@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Toaster } from "react-hot-toast";
 import {
-  ClipboardList, FlaskConical, HeartPulse, LayoutDashboard, LogOut, Package, QrCode, ScanLine,
+  ClipboardList, FlaskConical, HeartPulse, LayoutDashboard, LogOut, Package, QrCode, RefreshCw, ScanLine,
 } from "lucide-react";
 import {
   AppShell, Badge, Card, CountBadge, MobileNav, MobileNavButton, ShellBanner, Sidebar,
@@ -16,13 +16,17 @@ import { StatusTable } from "./components/StatusTable.tsx";
 import { ItemsPanel } from "./components/ItemsPanel.tsx";
 import { LogPanel } from "./components/LogPanel.tsx";
 import { HealthPanel } from "./components/HealthPanel.tsx";
+import { SyncPanel } from "./components/SyncPanel.tsx";
 import type { EventRow, ItemRow, StatusView, StoreMeta } from "../service/types.ts";
 
-type Tab = "scan" | "status" | "items" | "log" | "health";
+type Tab = "scan" | "status" | "items" | "log" | "sync" | "health";
+
+/** Opportunistic sync (manual §3 rule 5): when the folder is there, every minute. */
+const AUTO_SYNC_MS = 60_000;
 
 /**
- * Top-level navigation. Five entries: within Hick's and Miller's bound of
- * seven, and the same five on every screen size. The accessible names are the
+ * Top-level navigation. Six entries: within Hick's and Miller's bound of
+ * seven, and the same six on every screen size. The accessible names are the
  * lowercase tab ids the e2e suite (and a screen-reader user) asks for.
  */
 const NAV: { id: Tab; label: string; title: string; icon: typeof QrCode }[] = [
@@ -30,11 +34,12 @@ const NAV: { id: Tab; label: string; title: string; icon: typeof QrCode }[] = [
   { id: "status", label: "Status", title: "Status", icon: LayoutDashboard },
   { id: "items", label: "Items", title: "Items", icon: Package },
   { id: "log", label: "Log", title: "Event log", icon: ClipboardList },
+  { id: "sync", label: "Sync", title: "Sync and admin", icon: RefreshCw },
   { id: "health", label: "Health", title: "Health", icon: HeartPulse },
 ];
 
 /** Bottom-nav order on phones: Scan sits raised in the middle, under the thumb. */
-const MOBILE_ORDER: Tab[] = ["status", "items", "scan", "log", "health"];
+const MOBILE_ORDER: Tab[] = ["status", "items", "scan", "log", "sync", "health"];
 
 export function App() {
   const [booted, setBooted] = useState<BootedApp | null>(null);
@@ -67,6 +72,20 @@ export function App() {
   }, [booted]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  useEffect(() => {
+    if (!booted || !booted.service.canSync()) return;
+    let stopped = false;
+    const once = async () => {
+      const s = await booted.service.syncStatus();
+      if (stopped || !s?.reachable) return;
+      await booted.service.sync().catch(() => undefined);
+      if (!stopped) await refresh();
+    };
+    void once();
+    const timer = setInterval(() => void once(), AUTO_SYNC_MS);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [booted, refresh]);
 
   const toggleTheme = () => setTheme(theme === "dark" ? "light" : "dark");
 
@@ -221,6 +240,7 @@ export function App() {
         <ItemsPanel service={booted.service} items={items} onChanged={refresh} />
       )}
       {tab === "log" && <LogPanel events={events} />}
+      {tab === "sync" && <SyncPanel service={booted.service} status={status} onChanged={refresh} />}
       {tab === "health" && (
         <HealthPanel
           status={status}

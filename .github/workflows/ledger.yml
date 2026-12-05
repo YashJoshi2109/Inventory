@@ -1,11 +1,29 @@
 name: ledger
 
-# Gates for the local-first ledger. The repository root is the program, so
-# every push and pull request runs the whole pipeline.
+# Gates for the local-first ledger under ledger/. GitHub reads workflows only
+# from the repository root, so this is the copy that runs; the one that used
+# to sit in ledger/.github/ never did.
 on:
   push:
+    branches: [main]
+    paths:
+      - "ledger/**"
+      - "packages/ui/**"
+      - ".github/workflows/ledger.yml"
   pull_request:
+    paths:
+      - "ledger/**"
+      - "packages/ui/**"
+      - ".github/workflows/ledger.yml"
   workflow_dispatch:
+
+concurrency:
+  group: ledger-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: ledger
 
 jobs:
   verify:
@@ -17,33 +35,32 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: ledger/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - run: npm ci
 
-      - name: Unit and integration tests
-        run: npm test
-
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Unit and integration tests (incl. acceptance 4, 5, 7, 11 on node:fs)
+        run: npm test
 
       - name: Host tests (standard library only, no pip)
         run: python -m unittest discover -s host -v
 
-      # Gate 1's permanent regression gate. Our status algorithm must keep
-      # agreeing with Jones's reference implementation on identical input;
-      # if it ever stops, two instances of the lab platform can no longer
-      # converge, and that has to fail the build rather than be noticed later.
-      - name: Cross-validate against the reference implementation
+      # Our status algorithm must keep agreeing with the Python reference on
+      # identical input: Jones's July baseline driven over HTTP, and every
+      # golden scenario run through the integration branch's replay. If they
+      # ever disagree, two instances can no longer converge.
+      - name: Cross-validate against the Python reference implementations
         run: npm run crossvalidate
 
       - name: Build the PWA bundle
         run: npm run build
 
-      # Re-run after the build so the bundle audit has something to audit.
       - name: Bundle offline audit
         run: npm test -- bundle
 
@@ -57,7 +74,7 @@ jobs:
         if: failure()
         with:
           name: playwright-traces-linux
-          path: test-results/
+          path: ledger/test-results/
           retention-days: 7
 
   windows-exe:
@@ -70,7 +87,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: ledger/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -79,8 +96,9 @@ jobs:
       - run: npm run build
       - run: pip install "pyinstaller>=6,<7"
 
-      # The host's socket handling differs on Winsock (SO_REUSEADDR shares a
-      # listening port there), so the host tests have to run on Windows too.
+      # Winsock differs from POSIX sockets (SO_REUSEADDR shares a listening
+      # port there), and os.replace has its own rules on Windows, so the host
+      # tests -- sync folder included -- run on Windows too.
       - name: Host unit tests on Windows
         run: python -m unittest discover -s host -v
 
@@ -128,17 +146,16 @@ jobs:
         run: npm run test:e2e
 
       # RUN_ME.txt promises fallback\runtime\python.exe for machines whose
-      # antivirus blocks the unsigned exe. That is the python.org "embeddable"
-      # distribution, unmodified; the version matches the interpreter the exe
-      # itself was built with. The import check proves it carries every stdlib
-      # module host.py needs before it is shipped.
+      # antivirus blocks the unsigned exe: the python.org "embeddable"
+      # distribution, unmodified. The import check proves it carries every
+      # stdlib module host.py needs before it is shipped.
       - name: Fetch the embeddable Python for the antivirus fallback
         shell: pwsh
         run: |
           $v = '3.12.10'
           Invoke-WebRequest "https://www.python.org/ftp/python/$v/python-$v-embed-amd64.zip" -OutFile build/python-embed.zip
           Expand-Archive build/python-embed.zip -DestinationPath build/runtime -Force
-          & build/runtime/python.exe -c "import csv, json, configparser, http.server, socket, threading, uuid, webbrowser, mimetypes; print('embeddable runtime: stdlib ok')"
+          & build/runtime/python.exe -c "import csv, json, configparser, getpass, hashlib, hmac, http.server, io, mimetypes, os, re, secrets, shutil, socket, threading, time, uuid, webbrowser, datetime; print('embeddable runtime: stdlib ok')"
 
       - name: Assemble the distributable zip
         run: node scripts/package.mjs --exe build/dist/InventoryLedger.exe --runtime build/runtime --out build/InventoryLedger-windows.zip
@@ -146,12 +163,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: InventoryLedger-windows
-          path: build/InventoryLedger-windows.zip
+          path: ledger/build/InventoryLedger-windows.zip
           retention-days: 30
 
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: playwright-traces-windows
-          path: test-results/
+          path: ledger/test-results/
           retention-days: 7

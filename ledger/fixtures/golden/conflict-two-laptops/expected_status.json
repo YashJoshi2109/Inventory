@@ -9,16 +9,26 @@
       "serial_number": "SN-4415",
       "epc": "",
       "status": "conflict",
-      "status_label": "conflict — awaiting admin review",
+      "status_label": "conflict: on Back shelves A-1 (INV01) vs checked out by maria (INV02)",
       "location": "",
       "source": "barcode",
-      "confidence": "conflict",
+      "confidence": "low",
+      "conflict": true,
       "rfid_confidence": null,
       "last_event_id": "INV02-000001",
       "last_seen_utc": "2026-07-05T14:00:03Z",
       "last_user": "maria"
     }
   ],
-  "conflicts": [{ "type": "ambiguity-window", "item_id": "ITM-0001" }],
+  "conflicts": [
+    {
+      "kind": "conflict",
+      "item_id": "ITM-0001",
+      "event_ids": [
+        "INV01-000002",
+        "INV02-000001"
+      ]
+    }
+  ],
   "unknownScanCount": 0
 }

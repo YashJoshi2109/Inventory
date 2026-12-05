@@ -14,18 +14,27 @@ import type { EventRow, StatusView } from "../../service/types.ts";
  * are counts of what the service returned, nothing more.
  */
 const CONFIDENCE_VARIANT = {
-  confirmed: "success",
-  inferred: "info",
-  unconfirmed: "warning",
+  high: "success",
+  medium: "info",
+  low: "warning",
   disputed: "danger",
-  conflict: "danger",
 } as const;
+
+/**
+ * `status` is the contract code (on-shelf-X, checked-out-by-N, in-zone-Y,
+ * conflict, unknown); its kind is the part before the place or the person.
+ */
+function statusKind(status: string): string {
+  if (status.startsWith("on-shelf-")) return "on-shelf";
+  if (status.startsWith("checked-out-by-")) return "checked-out";
+  if (status.startsWith("in-zone-")) return "in-zone";
+  return status;
+}
 
 const STATUS_DOT: Record<string, string> = {
   "on-shelf": "var(--accent-success-text)",
   "checked-out": "var(--accent-2)",
   "in-zone": "var(--accent-cyan)",
-  returned: "var(--accent)",
   conflict: "var(--accent-danger-text)",
 };
 
@@ -36,7 +45,7 @@ export function StatusTable({
     return <Page><SkeletonCard rows={5} /></Page>;
   }
 
-  const count = (kind: string) => status.rows.filter((r) => r.status === kind).length;
+  const count = (kind: string) => status.rows.filter((r) => statusKind(r.status) === kind).length;
   const generated = new Date(status.generatedAtMs).toLocaleTimeString();
   const recent = events.slice(-5).reverse();
 
@@ -53,7 +62,7 @@ export function StatusTable({
         <StatCard title="On a shelf" value={count("on-shelf")} icon={PackageCheck} tone="green" />
         <StatCard title="Checked out" value={count("checked-out")} icon={LogOut} tone="orange" />
         <StatCard title="Conflicts" value={status.conflicts.length} icon={AlertOctagon} tone="red"
-                  subtitle="resolved on the Health tab" />
+                  subtitle="resolved on the Sync tab" />
         <StatCard title="Unknown scans" value={status.unknownScans.length} icon={CircleHelp} tone="violet"
                   subtitle="recorded, never dropped" />
       </div>
@@ -70,7 +79,7 @@ export function StatusTable({
       ) : (
         <Table stack caption="Derived status of every item">
           <THead>
-            <TH>Item</TH><TH>Description</TH><TH>Status</TH>
+            <TH>Item</TH><TH>Description</TH><TH>Status</TH><TH>Code</TH>
             <TH>Confidence</TH><TH>Source</TH><TH>Last seen</TH><TH>By</TH>
           </THead>
           <TBody>
@@ -83,13 +92,17 @@ export function StatusTable({
                     <span
                       aria-hidden="true"
                       className="inline-block w-2 h-2 rounded-full shrink-0"
-                      style={{ background: STATUS_DOT[r.status] ?? "var(--text-muted)" }}
+                      style={{ background: STATUS_DOT[statusKind(r.status)] ?? "var(--text-muted)" }}
                     />
                     {r.status_label}
                   </span>
                 </TD>
+                <TD label="Code" mono>{r.status}</TD>
                 <TD label="Confidence">
-                  <Badge variant={CONFIDENCE_VARIANT[r.confidence]}>{r.confidence}</Badge>
+                  {/* No event, no confidence: a never-seen item says nothing, not "low". */}
+                  {r.last_event_id && r.confidence
+                    ? <Badge variant={CONFIDENCE_VARIANT[r.confidence]}>{r.confidence}</Badge>
+                    : <Dash />}
                   {r.rfid_confidence !== null && (
                     <span className="ml-1 text-xs" style={{ color: "var(--text-secondary)" }}>
                       {r.rfid_confidence.toFixed(2)}

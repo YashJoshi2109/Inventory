@@ -1,20 +1,34 @@
 /**
- * Correction rows (manual section 2.2, section 4).
+ * Correction and confirmation rows (manual section 2.2 and 4; team
+ * instructions section 3 and 4).
  *
  * Corrections are append-only rows, never file edits: "The admin overwrites
- * the derived status, not the ledger."
+ * the derived status, not the ledger." They are applied LAST, whenever they
+ * were written: a correction that syncs in with an earlier clock still applies.
  *
- * INTERPRETATION, flagged for Jones's confirmation (spec section 3.4):
- * the contract puts void|amend in command_context, which leaves nowhere
- * obvious for an amend's replacement context. We read the replacement location
- * from location_context and any further overrides from semicolon-separated
- * keys in notes: set_command, set_value, set_location.
+ *   void     takes its target out of consideration. A void may target another
+ *            correction (or a confirmation), which undoes it. Later corrections
+ *            decide earlier ones, so voids are read newest first: a void that is
+ *            itself voided voids nothing.
+ *   amend    replaces its target's location context. A location makes the
+ *            target a placement; an empty one takes a placement back to a plain
+ *            sighting. The latest amend of a target wins.
+ *
+ * Both follow the Python reference (status_algorithm.corrections and
+ * _effective) row for row. One extension is ours, flagged for Jones (spec
+ * section 3.4): semicolon-separated `set_location`, `set_command` and
+ * `set_value` keys in an amend's notes. `set_location` overrides
+ * location_context; `set_command` replaces the command after the location rule
+ * has run; `set_value` re-points the scan at another identifier.
  */
 import type { EventRow } from "./schema.ts";
-import { normalizeEventRow } from "./normalize.ts";
+import { normalizeEventRow, sortEvents } from "./normalize.ts";
 
 export interface Amendment {
-  location?: string;
+  /** The amend row itself. */
+  row: EventRow;
+  /** Replacement location context (may be "" -- that un-places the target). */
+  location: string;
   command?: string;
   value?: string;
   by: string;
@@ -28,8 +42,13 @@ export interface CorrectionWarning {
 export interface Corrections {
   voided: Set<string>;
   amendments: Map<string, Amendment>;
+  /** Target event_id -> the (unvoided) confirmation row naming it. Latest wins. */
+  confirmations: Map<string, EventRow>;
   warnings: CorrectionWarning[];
-  /** Return the row with any amendment applied. Voiding is handled by the caller. */
+  /**
+   * The row as the replay should read it: amend first, otherwise a
+   * confirmation. Voiding is the caller's job.
+   */
   apply(row: EventRow): EventRow;
 }
 
@@ -58,55 +77,85 @@ function parseNotesKeys(
 }
 
 export function buildCorrections(events: readonly EventRow[]): Corrections {
-  const voided = new Set<string>();
-  const amendments = new Map<string, Amendment>();
   const warnings: CorrectionWarning[] = [];
+  const ordered = sortEvents(events.map(normalizeEventRow));
+  const corr = ordered.filter((r) => r.event_type === "correction");
 
-  // Sort by datetime so a later amendment supersedes an earlier one.
-  const ordered = [...events]
-    .map(normalizeEventRow)
-    .filter((r) => r.event_type === "correction")
-    .sort((a, b) => (a.datetime_utc < b.datetime_utc ? -1
-                   : a.datetime_utc > b.datetime_utc ? 1
-                   : a.event_id < b.event_id ? -1 : 1));
+  // Newest first: a correction already voided by a later one voids nothing.
+  const voided = new Set<string>();
+  for (let i = corr.length - 1; i >= 0; i--) {
+    const c = corr[i];
+    if (voided.has(c.event_id)) continue;
+    if (c.command_context === "void") {
+      if (!c.value) {
+        warnings.push({ event_id: c.event_id, message: "correction has no target event_id" });
+        continue;
+      }
+      voided.add(c.value);
+    }
+  }
 
-  for (const row of ordered) {
-    const targetId = row.value;
-    if (!targetId) {
-      warnings.push({ event_id: row.event_id, message: "correction has no target event_id" });
+  const amendments = new Map<string, Amendment>();
+  for (const c of corr) {
+    if (voided.has(c.event_id)) continue;
+    const verb = c.command_context;
+    if (verb === "void") continue;
+    if (verb !== "amend") {
+      warnings.push({
+        event_id: c.event_id,
+        message: `unknown correction verb '${verb}' (expected void or amend)`,
+      });
       continue;
     }
-    const verb = row.command_context;
-    if (verb === "void") {
-      voided.add(targetId);
+    if (!c.value) {
+      warnings.push({ event_id: c.event_id, message: "correction has no target event_id" });
       continue;
     }
-    if (verb === "amend") {
-      const keys = parseNotesKeys(row.notes, row.event_id, warnings);
-      const amendment: Amendment = { by: row.user || "admin" };
-      const loc = keys["set_location"] ?? row.location_context;
-      if (loc) amendment.location = loc.toUpperCase();
-      if (keys["set_command"]) amendment.command = keys["set_command"].toLowerCase();
-      if (keys["set_value"]) amendment.value = keys["set_value"].toUpperCase();
-      amendments.set(targetId, amendment);
-      continue;
+    const keys = parseNotesKeys(c.notes, c.event_id, warnings);
+    const amendment: Amendment = {
+      row: c,
+      location: (keys["set_location"] ?? c.location_context).trim().toUpperCase(),
+      by: c.user || "admin",
+    };
+    if (keys["set_command"]) amendment.command = keys["set_command"].toLowerCase();
+    if (keys["set_value"]) amendment.value = keys["set_value"].toUpperCase();
+    amendments.set(c.value, amendment);
+  }
+
+  const confirmations = new Map<string, EventRow>();
+  for (const e of ordered) {
+    if (e.event_type === "confirmation" && e.value && !voided.has(e.event_id)) {
+      confirmations.set(e.value, e);
     }
-    warnings.push({
-      event_id: row.event_id,
-      message: `unknown correction verb '${verb}' (expected void or amend)`,
-    });
   }
 
   function apply(row: EventRow): EventRow {
     const a = amendments.get(row.event_id);
-    if (!a) return row;
-    return {
-      ...row,
-      location_context: a.location ?? row.location_context,
-      command_context: a.command ?? row.command_context,
-      value: a.value ?? row.value,
-    };
+    const c = confirmations.get(row.event_id);
+    if (!a && !c) return row;
+    const out = { ...row };
+    const cmd = out.command_context;
+    if (a) {
+      out.location_context = a.location;
+      if (a.location && (cmd === "" || cmd === "place")) out.command_context = "place";
+      else if (!a.location && cmd === "place") out.command_context = "";
+      if (a.command !== undefined) out.command_context = a.command;
+      if (a.value !== undefined) out.value = a.value;
+      return out;
+    }
+    // A confirmation never overrides a context the scan already had. It can
+    // say "checking out" or "returned", or supply the place an unpaired scan
+    // was missing.
+    if (!out.location_context && !cmd && c) {
+      const ccmd = c.command_context;
+      if (ccmd === "checkout" || ccmd === "return") out.command_context = ccmd;
+      else if (c.location_context) {
+        out.location_context = c.location_context;
+        out.command_context = "place";
+      }
+    }
+    return out;
   }
 
-  return { voided, amendments, warnings, apply };
+  return { voided, amendments, confirmations, warnings, apply };
 }

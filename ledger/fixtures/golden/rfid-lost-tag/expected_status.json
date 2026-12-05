@@ -1,0 +1,25 @@
+{
+  "description": "A lost tag withdraws the reader's claim; the later barcode placement stands undisputed.",
+  "rows": [
+    {
+      "item_id": "ITM-0001",
+      "description": "Tagged Module",
+      "category": "battery-module",
+      "gtin": "80614141123458",
+      "serial_number": "6789",
+      "epc": "3074257BF7194E4000001A85",
+      "status": "on-shelf-LOC-BACK-A1",
+      "status_label": "on Back shelves A-1",
+      "location": "LOC-BACK-A1",
+      "source": "barcode",
+      "confidence": "medium",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "INV01-000001",
+      "last_seen_utc": "2026-07-05T14:00:00Z",
+      "last_user": "yash"
+    }
+  ],
+  "conflicts": [],
+  "unknownScanCount": 0
+}

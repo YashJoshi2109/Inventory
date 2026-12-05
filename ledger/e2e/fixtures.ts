@@ -6,7 +6,7 @@
  * builds the executable exercises the executable.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -97,9 +97,19 @@ function installProgram(dir: string): { command: string; args: string[] } {
   return { command: "python3", args: [join(dir, "host.py"), "--no-browser"] };
 }
 
-export async function startHost(existingDir?: string): Promise<RunningHost> {
+export interface HostSetup {
+  /** Keys written into config.ini's [app] section before the first launch. */
+  app?: Record<string, string>;
+}
+
+export async function startHost(existingDir?: string, setup: HostSetup = {}): Promise<RunningHost> {
   const dir = existingDir ?? mkdtempSync(join(tmpdir(), "ledger-e2e-"));
   const program = installProgram(dir);
+  if (setup.app && !existsSync(join(dir, "config.ini"))) {
+    // The host fills in everything else (device id, port, locations) on first run.
+    const lines = Object.entries(setup.app).map(([k, v]) => `${k} = ${v}`);
+    writeFileSync(join(dir, "config.ini"), ["[app]", ...lines, ""].join("\n"));
+  }
   let proc: ChildProcess | null = null;
   let url = "";
 

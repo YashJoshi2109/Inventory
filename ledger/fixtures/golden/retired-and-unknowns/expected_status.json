@@ -1,0 +1,43 @@
+{
+  "description": "A retired item is never on a shelf; a never-scanned item is never seen; a scan matching nothing is an unknown scan.",
+  "rows": [
+    {
+      "item_id": "ITM-0001",
+      "description": "NMC 21700 Cell",
+      "category": "battery-cell",
+      "gtin": "00614141123452",
+      "serial_number": "SN-4415",
+      "epc": "",
+      "status": "unknown",
+      "status_label": "RETIRED",
+      "location": "",
+      "source": "barcode",
+      "confidence": "medium",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "INV01-000001",
+      "last_seen_utc": "2026-07-05T14:00:00Z",
+      "last_user": "yash"
+    },
+    {
+      "item_id": "ITM-0002",
+      "description": "Untouched Widget",
+      "category": "misc",
+      "gtin": "",
+      "serial_number": "",
+      "epc": "",
+      "status": "unknown",
+      "status_label": "never seen",
+      "location": "",
+      "source": "",
+      "confidence": "",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "",
+      "last_seen_utc": "",
+      "last_user": ""
+    }
+  ],
+  "conflicts": [],
+  "unknownScanCount": 1
+}

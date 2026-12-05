@@ -1,0 +1,4 @@
+event_id,item_id,action,description,category,gtin,serial_number,epc,user,datetime_utc
+INV01-I-000001,ITM-0001,add,NMC 21700 Cell,battery-cell,00614141123452,SN-4415,,yash,2026-07-05T13:00:00Z
+INV01-I-000002,ITM-0002,add,Untouched Widget,misc,,,,yash,2026-07-05T13:00:01Z
+INV01-I-000003,ITM-0001,retire,NMC 21700 Cell,battery-cell,00614141123452,SN-4415,,admin,2026-07-06T09:00:00Z

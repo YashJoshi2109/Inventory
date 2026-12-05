@@ -103,7 +103,7 @@ describe("scan pipeline", () => {
     expect(out.item?.description).toBe("Cell");
 
     const status = await service.getStatus();
-    expect(status.rows[0].status).toBe("on-shelf");
+    expect(status.rows[0].status).toBe("on-shelf-LOC-BACK-A1");
     expect(status.rows[0].status_label).toBe("on Back shelves A-1");
   });
 
@@ -162,12 +162,12 @@ describe("scan pipeline", () => {
     await service.addItem({ description: "Cell", gtin: "00614141123452" });
     const out = await service.scan("00614141123452");
     if (out.result !== "logged") throw new Error("expected logged");
-    expect((await service.getStatus()).rows[0].status).toBe("seen");
+    expect((await service.getStatus()).rows[0].status_label).toBe("seen (location unknown)");
 
     await service.confirm(out.event.event_id, { location: "LOC-BACK-A1", command: "place" });
     const status = await service.getStatus();
-    expect(status.rows[0].status).toBe("on-shelf");
-    expect(status.rows[0].confidence).toBe("confirmed");
+    expect(status.rows[0].status).toBe("on-shelf-LOC-BACK-A1");
+    expect(status.rows[0].confidence).toBe("medium");
   });
 
   it("joins an RFID EPC scan to an item registered only by GTIN", async () => {
@@ -208,7 +208,7 @@ describe("item master", () => {
     await service.reviseItem(a.item_id, "retire", {});
     expect(await service.getItems()).toHaveLength(2);
     const status = await service.getStatus();
-    expect(status.rows[0].status).toBe("retired");
+    expect(status.rows[0].status_label).toBe("RETIRED");
   });
 });
 
@@ -271,7 +271,7 @@ describe("bootstrap reconciliation", () => {
     expect(report.importedFromDisk.items).toBe(1);
 
     const status = await fresh.service.getStatus();
-    expect(status.rows[0].status).toBe("on-shelf");
+    expect(status.rows[0].status).toBe("on-shelf-LOC-BACK-A1");
   });
 
   it("is idempotent — repeated launches add nothing and duplicate nothing", async () => {
@@ -540,7 +540,7 @@ describe("catalog import", () => {
     await service.importCatalog(SHEET);
     const { rows } = await service.getStatus();
     const row = rows.find((r) => r.description === "Dell monitor 1");
-    expect(row?.status).toBe("on-shelf");
+    expect(row?.status).toBe("on-shelf-LOC-BACK-A2");
     expect(row?.location).toBe("LOC-BACK-A2");
     expect(row?.status_label).toContain("Back shelves A-2");
   });

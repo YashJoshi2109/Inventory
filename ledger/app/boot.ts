@@ -11,7 +11,9 @@
 import { DexieLedgerStore } from "../store/dexie.ts";
 import { LedgerService } from "../service/ledgerService.ts";
 import { DEFAULT_CONFIG, type LedgerConfig } from "../service/types.ts";
-import { HostMirror, NullMirror, probeHost, type HostMeta } from "../bridge/client.ts";
+import {
+  HostMirror, HostPinVerifier, HostSync, NullMirror, probeHost, type HostMeta,
+} from "../bridge/client.ts";
 import { installNetGuard } from "../bridge/netGuard.ts";
 import type { BootstrapReport } from "../service/types.ts";
 
@@ -49,7 +51,6 @@ export async function bootApp(): Promise<BootedApp> {
 
   const config: LedgerConfig = {
     ...DEFAULT_CONFIG,
-    adminPinSha256: hostMeta?.adminPinSha256 ?? "",
     locations: hostMeta?.locations && Object.keys(hostMeta.locations).length
       ? hostMeta.locations
       : DEFAULT_CONFIG.locations,
@@ -57,7 +58,13 @@ export async function bootApp(): Promise<BootedApp> {
 
   const deviceId = hostMeta?.deviceId ?? fallbackDeviceId();
   const store = new DexieLedgerStore({ deviceId });
-  const service = new LedgerService({ store, config, mirror });
+  // With a host, the host checks the admin PIN (the hash never leaves
+  // config.ini) and carries out the sync folder's file side. Without one there
+  // is no config.ini, so admin actions are refused as "no PIN set".
+  const service = new LedgerService({
+    store, config, mirror,
+    ...(hostMeta ? { pin: new HostPinVerifier(), sync: new HostSync() } : {}),
+  });
 
   const report = await service.bootstrap();
 
