@@ -96,7 +96,7 @@ test.describe.serial("one laptop", () => {
     expect(readFileSync(join(root, "config.ini"), "utf8")).toContain(`device_id = ${deviceId}`);
 
     // Remember a window size for the relaunch test.
-    await a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setBounds({ x: 60, y: 60, width: 1111, height: 777 }));
+    await a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setBounds({ x: 40, y: 40, width: 901, height: 611 }));
     await page.waitForTimeout(700);
     await noRequestsLeft(a);
     await a.close();
@@ -109,8 +109,8 @@ test.describe.serial("one laptop", () => {
     const a = await launch({ root });
     const { page } = a;
     const bounds = await a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds());
-    expect(bounds.width).toBe(1111);
-    expect(bounds.height).toBe(777);
+    expect(bounds.width).toBe(901);
+    expect(bounds.height).toBe(611);
     await login(page, "yash");
     const meta = await page.evaluate(() => (window as unknown as { ledgerDesktop: { meta(): Promise<{ deviceId: string }> } }).ledgerDesktop.meta());
     expect(meta.deviceId).toBe(deviceId);

@@ -90,7 +90,9 @@ export async function launch(opts: LaunchOptions = {}): Promise<Instance> {
 }
 
 export function removeRoot(root: string): void {
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+  // A temp folder Windows still holds open is left for the runner to clear,
+  // rather than failing a test that already passed.
+  try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 }); } catch { /* ignore */ }
 }
 
 export const tab = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).click();
