@@ -17,7 +17,7 @@ where we cannot yet know, the entry says so rather than estimating.
 | `npm run typecheck` | clean -- and it now covers `service`, `store`, `bridge`, `node` and `app`; before this it checked only `core` and `scripts` |
 | `python3 -m unittest test_host` (in `host/`) | 62 run, 61 passed, 1 skipped (Windows-only socket test) |
 | `npm run crossvalidate` | July baseline: 3/3 items in full-field agreement. Golden scenarios vs the integration branch's `replay`: 18 agree, 0 disagree, 1 skipped with a documented reason |
-| `npm run test:e2e` | 12 passed, every external request aborted (includes `e2e/sync.spec.ts`: three real hosts, three browsers, one shared folder) |
+| `npm run test:e2e` | 21 passed after rebasing on the shared UI (#11), every external request aborted: `e2e/sync.spec.ts` (three real hosts, three browsers, one shared folder) and `e2e/ux.spec.ts` with the Sync tab in its Fitts, Hick and axe checks (0 violations, light and dark, 1440x900 and 390x844) |
 | `core/__tests__/perf.test.ts` | 100,000 events over 5,000 items in **327 ms** (budget 5 s) |
 
 **Earlier evidence, 2026-09-10** on macOS (Darwin 25.6.0), Node 22, Python 3.12, from

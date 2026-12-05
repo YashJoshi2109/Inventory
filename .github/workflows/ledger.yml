@@ -8,10 +8,12 @@ on:
     branches: [main]
     paths:
       - "ledger/**"
+      - "packages/ui/**"
       - ".github/workflows/ledger.yml"
   pull_request:
     paths:
       - "ledger/**"
+      - "packages/ui/**"
       - ".github/workflows/ledger.yml"
   workflow_dispatch:
 
