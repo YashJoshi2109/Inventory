@@ -67,6 +67,8 @@ export default defineConfig({
   ],
   server: {
     port: 5173,
+    // The shared design system (fonts included) lives in ../packages/ui.
+    fs: { allow: [".", "../packages/ui"] },
     proxy: {
       "/api": {
         target: "http://localhost:8000",
@@ -80,5 +82,9 @@ export default defineConfig({
   },
   resolve: {
     alias: { "@": "/src" },
+    // @sear/ui is linked from ../packages/ui and imported as source. Its bare
+    // imports must resolve to this app's single copy of each library, or the
+    // page would load two Reacts.
+    dedupe: ["react", "react-dom", "lucide-react"],
   },
 });

@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  AlertTriangle, CheckCircle2, CircleHelp, Loader2, MapPin, QrCode, ScanLine, Undo2, XCircle,
+} from "lucide-react";
+import { Badge, Button, Card, Page, PageHeader, SectionTitle, cn } from "@sear/ui";
 import type { LedgerService } from "../../service/ledgerService.ts";
 import type { ScanOutcome } from "../../service/types.ts";
 
@@ -7,18 +11,36 @@ import type { ScanOutcome } from "../../service/types.ts";
  *
  * A USB keyboard-wedge scanner types into a focused field and presses Enter --
  * zero drivers, works offline, and it is the primary input path per
- * TEAM_INSTRUCTIONS_INVENTORY section 2. So the box keeps itself focused.
+ * TEAM_INSTRUCTIONS_INVENTORY section 2. So the box is focused by default and
+ * takes focus back whenever nothing else holds it.
+ *
+ * Feedback is immediate (Doherty, < 400 ms): the moment Enter is pressed the
+ * card switches to "Recording…", and the outcome replaces it when the service
+ * answers. `data-scan-result` carries a per-scan sequence number so the e2e
+ * suite can time that from inside the page.
+ *
+ * The Log button and the mode switch never move (Fitts): the outcome renders
+ * below them, so a scan's result cannot push the next target around.
  *
  * This component classifies nothing and decides nothing: it hands the raw
  * string to LedgerService and renders what comes back.
  */
+type Mode = "auto" | "checkout" | "return";
+
+interface HistoryEntry { seq: number; raw: string; summary: string; tone: Tone }
+type Tone = "success" | "warning" | "danger" | "primary";
+
 export function ScanPanel({
-  service, onChanged,
-}: { service: LedgerService; onChanged: () => void }) {
+  service, user, onChanged,
+}: { service: LedgerService; user: string; onChanged: () => void }) {
   const [value, setValue] = useState("");
-  const [mode, setMode] = useState<"auto" | "checkout" | "return">("auto");
+  const [mode, setMode] = useState<Mode>("auto");
   const [last, setLast] = useState<ScanOutcome | null>(null);
+  const [lastRaw, setLastRaw] = useState("");
+  const [pending, setPending] = useState<string | null>(null);
+  const [seq, setSeq] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [armed, setArmed] = useState<{ label: string; msRemaining: number } | null>(null);
   const [standing, setStanding] = useState<
     { command: string; locationLabel: string; secondsRemaining: number | null } | null>(null);
@@ -26,11 +48,15 @@ export function ScanPanel({
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Keep the wedge target focused. A scanner that types into nothing is a
-  // scan silently lost.
+  // scan silently lost. Only reclaim focus when nothing else has it, so a
+  // keyboard user can still Tab to the mode buttons and the confirm picker.
   useEffect(() => {
     const focus = () => inputRef.current?.focus();
     focus();
-    const t = setInterval(focus, 1500);
+    const t = setInterval(() => {
+      const a = document.activeElement;
+      if (!a || a === document.body || a.id === "main") focus();
+    }, 1000);
     return () => clearInterval(t);
   }, []);
 
@@ -52,13 +78,20 @@ export function ScanPanel({
     if (!raw) return;
     setValue("");
     setError(null);
+    setPending(raw);
     try {
       const outcome = await service.scan(raw, { mode });
       setLast(outcome);
+      setLastRaw(raw);
+      setHistory((h) => [{ seq: seq + 1, raw, ...summarize(outcome) }, ...h].slice(0, 6));
       if (mode !== "auto") setMode("auto");   // one-shot, like the baseline
       onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPending(null);
+      setSeq((s) => s + 1);
+      inputRef.current?.focus();
     }
   }
 
@@ -66,110 +99,322 @@ export function ScanPanel({
     await service.confirm(eventId, { location, command: "place" });
     setLast(null);
     onChanged();
+    inputRef.current?.focus();
+  }
+
+  function pickMode(m: Mode) {
+    setMode(m);
+    inputRef.current?.focus();
   }
 
   return (
-    <div className="panel">
-      <form onSubmit={submit} className="scanbar">
-        <input
-          ref={inputRef}
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          placeholder="scan or type a barcode, EPC, or shelf label"
-          aria-label="scan input"
-          autoComplete="off"
-        />
-        <button type="submit">Log</button>
-      </form>
+    <Page>
+      <PageHeader
+        eyebrow={`Scan station · ${user}`}
+        title="Scan"
+        subtitle="Scan a shelf or place label, then the items. CMD- codes from the station sheet switch mode."
+      />
 
-      <div className="modes">
-        {(["auto", "checkout", "return"] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            className={mode === m ? "mode active" : "mode"}
-            onClick={() => setMode(m)}
-          >
-            {m}
-          </button>
-        ))}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-start">
+        <div className="xl:col-span-2 space-y-4">
+          <Card className="p-4 sm:p-5 space-y-4">
+            <form onSubmit={submit} className="flex gap-2 sm:gap-3">
+              <div className="relative flex-1 min-w-0">
+                <ScanLine
+                  size={20}
+                  aria-hidden="true"
+                  className="absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none"
+                  style={{ color: "var(--accent)" }}
+                />
+                <input
+                  ref={inputRef}
+                  value={value}
+                  onChange={(e) => setValue(e.target.value)}
+                  placeholder="Scan or type a code"
+                  aria-label="scan input"
+                  aria-describedby="scan-hint"
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  enterKeyHint="send"
+                  className="w-full font-mono text-base focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                  style={{
+                    height: 56,
+                    paddingLeft: 48,
+                    paddingRight: 14,
+                    borderRadius: 14,
+                    background: "var(--bg-input)",
+                    border: "1px solid var(--border-card)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+              </div>
+              <Button
+                type="submit"
+                size="touch"
+                className="shrink-0"
+                style={{ height: 56, minWidth: 88 }}
+                leftIcon={<QrCode size={18} aria-hidden="true" />}
+              >
+                Log
+              </Button>
+            </form>
+
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="scan mode">
+              <span className="text-xs font-semibold uppercase tracking-wide mr-1" style={{ color: "var(--text-secondary)" }}>
+                Next scan
+              </span>
+              {(["auto", "checkout", "return"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  aria-pressed={mode === m}
+                  onClick={() => pickMode(m)}
+                  className="ui-focus inline-flex items-center gap-1.5 px-4 rounded-xl text-sm font-semibold capitalize transition-all"
+                  style={{
+                    minHeight: 44,
+                    background: mode === m ? "rgba(var(--accent-rgb), 0.12)" : "var(--bg-card)",
+                    border: mode === m ? "1px solid var(--accent)" : "1px solid var(--border-card)",
+                    color: mode === m ? "var(--accent-text)" : "var(--text-secondary)",
+                  }}
+                >
+                  {m === "checkout" ? <Undo2 size={14} className="rotate-180" aria-hidden="true" />
+                    : m === "return" ? <Undo2 size={14} aria-hidden="true" />
+                    : <ScanLine size={14} aria-hidden="true" />}
+                  {m}
+                </button>
+              ))}
+            </div>
+
+            <p id="scan-hint" className="text-xs" style={{ color: "var(--text-muted)" }}>
+              The box stays focused for a USB scanner. Checkout and return apply to the next item only.
+            </p>
+          </Card>
+
+          <ArmedCard standing={standing} armed={armed} />
+
+          <div aria-live="polite" aria-atomic="true">
+            {pending ? (
+              <Feedback tone="primary" icon={<Loader2 size={18} className="animate-spin" aria-hidden="true" />}
+                        data-scan-pending={seq + 1}>
+                Recording <span className="font-mono">{pending}</span>…
+              </Feedback>
+            ) : (
+              <div data-scan-result={seq}>
+                {error && (
+                  <Feedback tone="danger" icon={<XCircle size={18} aria-hidden="true" />} role="alert">
+                    {error}
+                  </Feedback>
+                )}
+                {!error && last && (
+                  <Outcome
+                    last={last}
+                    raw={lastRaw}
+                    locations={service.config.locations}
+                    confirmTo={confirmTo}
+                    setConfirmTo={setConfirmTo}
+                    onConfirm={(id, to) => { void confirmPlace(id, to); setConfirmTo(""); }}
+                    onIgnore={() => { setLast(null); inputRef.current?.focus(); }}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <Card className="p-4 sm:p-5 space-y-3">
+          <SectionTitle>This session</SectionTitle>
+          {history.length === 0 ? (
+            <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+              Scans you make here are listed until you leave the page. The full record is on the Log tab.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {history.map((h) => (
+                <li key={h.seq} className="flex items-center justify-between gap-3 text-sm">
+                  <span className="font-mono truncate" style={{ color: "var(--text-primary)" }}>{h.raw}</span>
+                  <Badge variant={h.tone}>{h.summary}</Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="pt-2 space-y-1.5" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+            <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--text-secondary)" }}>
+              Station sheet
+            </p>
+            {[
+              ["CMD-CHECKOUT", "check out every item after it"],
+              ["CMD-RETURN", "return every item after it"],
+              ["CMD-CYCLE-COUNT", "count a place (scan the place first)"],
+              ["CMD-DONE", "end whatever is armed"],
+            ].map(([code, what]) => (
+              <p key={code} className="text-xs" style={{ color: "var(--text-muted)" }}>
+                <span className="font-mono" style={{ color: "var(--text-primary)" }}>{code}</span> — {what}
+              </p>
+            ))}
+          </div>
+        </Card>
       </div>
+    </Page>
+  );
+}
 
-      {standing ? (
-        <p className="armed">
-          <strong>{standing.command}</strong>
-          {standing.locationLabel ? <> at <strong>{standing.locationLabel}</strong></> : null}
-          {" "}— every item you scan now, until you scan CMD-DONE
-          {standing.secondsRemaining !== null ? <> ({standing.secondsRemaining}s idle left)</> : null}
-        </p>
-      ) : armed ? (
-        <p className="armed">
-          Armed: <strong>{armed.label}</strong> — next item scan is placed here
-          ({Math.ceil(armed.msRemaining / 1000)}s)
-        </p>
-      ) : (
-        <p className="muted">
-          Nothing armed. Scan a place or shelf label to put items there, or a
-          CMD- code from the station sheet.
-        </p>
-      )}
+function summarize(o: ScanOutcome): { summary: string; tone: Tone } {
+  switch (o.result) {
+    case "armed": return { summary: "place armed", tone: "primary" };
+    case "mode": return { summary: o.command === "done" ? "done" : o.command, tone: "primary" };
+    case "needs-location": return { summary: "needs a place", tone: "warning" };
+    case "logged":
+      return o.item
+        ? { summary: o.applied, tone: o.needsConfirmation ? "warning" : "success" }
+        : { summary: "unmatched", tone: "danger" };
+  }
+}
 
-      {error && <p className="error" role="alert">{error}</p>}
+function ArmedCard({
+  standing, armed,
+}: {
+  standing: { command: string; locationLabel: string; secondsRemaining: number | null } | null;
+  armed: { label: string; msRemaining: number } | null;
+}) {
+  const active = Boolean(standing || armed);
+  return (
+    <div
+      className={cn("flex items-start gap-3 rounded-2xl p-4", active ? "stat-card-blue" : "glass")}
+    >
+      <MapPin size={18} aria-hidden="true" className="mt-0.5 shrink-0"
+              style={{ color: active ? "var(--accent)" : "var(--text-muted)" }} />
+      <p className="text-sm" style={{ color: active ? "var(--text-primary)" : "var(--text-secondary)" }}>
+        {standing ? (
+          <>
+            <strong>{standing.command}</strong>
+            {standing.locationLabel ? <> at <strong>{standing.locationLabel}</strong></> : null}
+            {" "}— every item you scan now, until you scan CMD-DONE
+            {standing.secondsRemaining !== null ? <> ({standing.secondsRemaining}s idle left)</> : null}
+          </>
+        ) : armed ? (
+          <>
+            Armed: <strong>{armed.label}</strong> — next item scan is placed here
+            ({Math.ceil(armed.msRemaining / 1000)}s)
+          </>
+        ) : (
+          <>Nothing armed. Scan a place or shelf label to put items there, or a CMD- code from the station sheet.</>
+        )}
+      </p>
+    </div>
+  );
+}
 
-      {last?.result === "armed" && (
-        <p className="ok">Armed {last.locationLabel}.</p>
-      )}
+const TONE_STYLE: Record<Tone, { rgb: string; color: string }> = {
+  success: { rgb: "--accent-success-rgb", color: "var(--accent-success-text)" },
+  warning: { rgb: "--accent-warning-rgb", color: "var(--accent-warning-text)" },
+  danger: { rgb: "--accent-danger-rgb", color: "var(--accent-danger-text)" },
+  primary: { rgb: "--accent-rgb", color: "var(--accent-text)" },
+};
 
-      {last?.result === "mode" && (
-        <p className="ok">
+function Feedback({
+  tone, icon, children, ...rest
+}: { tone: Tone; icon: ReactNode; children: ReactNode } & React.HTMLAttributes<HTMLDivElement>) {
+  const t = TONE_STYLE[tone];
+  return (
+    <div
+      className="flex items-start gap-3 rounded-2xl p-4 text-sm animate-fade-in"
+      style={{
+        background: `rgba(var(${t.rgb}), 0.10)`,
+        border: `1px solid rgba(var(${t.rgb}), 0.35)`,
+        color: "var(--text-primary)",
+      }}
+      {...rest}
+    >
+      <span className="shrink-0 mt-0.5" style={{ color: t.color }}>{icon}</span>
+      <div className="min-w-0 flex-1 space-y-3">{children}</div>
+    </div>
+  );
+}
+
+function Outcome({
+  last, raw, locations, confirmTo, setConfirmTo, onConfirm, onIgnore,
+}: {
+  last: ScanOutcome;
+  raw: string;
+  locations: Record<string, string>;
+  confirmTo: string;
+  setConfirmTo: (v: string) => void;
+  onConfirm: (eventId: string, location: string) => void;
+  onIgnore: () => void;
+}) {
+  if (last.result === "armed") {
+    return (
+      <Feedback tone="success" icon={<CheckCircle2 size={18} aria-hidden="true" />}>
+        <p>Armed {last.locationLabel}.</p>
+      </Feedback>
+    );
+  }
+  if (last.result === "mode") {
+    return (
+      <Feedback tone="success" icon={<CheckCircle2 size={18} aria-hidden="true" />}>
+        <p>
           {last.command === "done"
             ? "Done. Nothing is armed."
             : <>Now {last.command}{last.locationLabel ? ` at ${last.locationLabel}` : ""} — scan the items.</>}
         </p>
-      )}
-
-      {last?.result === "needs-location" && (
-        <p className="warn" role="alert">{last.message}</p>
-      )}
-
-      {last?.result === "logged" && (
-        <div className="outcome">
-          <p>
-            Logged <span className="mono">{last.event.event_id}</span> —{" "}
-            <strong>{last.applied}</strong>
-            {last.item
-              ? <> — {last.item.description || last.item.item_id}</>
-              : <> — <span className="warn">no matching item</span></>}
+      </Feedback>
+    );
+  }
+  if (last.result === "needs-location") {
+    return (
+      <Feedback tone="warning" icon={<AlertTriangle size={18} aria-hidden="true" />} role="alert">
+        <p>{last.message}</p>
+      </Feedback>
+    );
+  }
+  const matched = Boolean(last.item);
+  return (
+    <Feedback
+      tone={!matched ? "danger" : last.needsConfirmation ? "warning" : "success"}
+      icon={matched ? <CheckCircle2 size={18} aria-hidden="true" /> : <CircleHelp size={18} aria-hidden="true" />}
+    >
+      <p>
+        Logged <span className="font-mono">{last.event.event_id}</span> —{" "}
+        <strong>{last.applied}</strong>
+        {last.item
+          ? <> — {last.item.description || last.item.item_id}</>
+          : <> — <span style={{ color: "var(--accent-danger-text)" }}>no matching item</span> for <span className="font-mono">{raw}</span>. It is recorded and listed under Health.</>}
+      </p>
+      {last.needsConfirmation && last.confirmationPrompt && (
+        <div className="space-y-2">
+          <p>{last.confirmationPrompt}</p>
+          <div className="flex flex-wrap gap-2">
+            <select
+              aria-label="place it at"
+              value={confirmTo}
+              onChange={(e) => setConfirmTo(e.target.value)}
+              className="ui-focus rounded-xl text-sm px-3 flex-1 min-w-[180px]"
+              style={{
+                minHeight: 44,
+                background: "var(--bg-input)",
+                border: "1px solid var(--border-card)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <option value="">pick a place…</option>
+              {Object.entries(locations).map(([code, label]) => (
+                <option key={code} value={code}>{label}</option>
+              ))}
+            </select>
+            <Button type="button" size="touch" disabled={!confirmTo}
+                    onClick={() => onConfirm(last.event.event_id, confirmTo)}>
+              Confirm
+            </Button>
+            <Button type="button" size="touch" variant="secondary" onClick={onIgnore}>
+              Ignore
+            </Button>
+          </div>
+          <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
+            Ignoring is fine. The scan is already recorded and simply stays flagged unconfirmed.
           </p>
-          {last.needsConfirmation && last.confirmationPrompt && (
-            <div className="confirm">
-              <p>{last.confirmationPrompt}</p>
-              <div className="confirm-actions">
-                <select aria-label="place it at"
-                        value={confirmTo}
-                        onChange={(e) => setConfirmTo(e.target.value)}>
-                  <option value="">pick a place…</option>
-                  {Object.entries(service.config.locations).map(([code, label]) => (
-                    <option key={code} value={code}>{label}</option>
-                  ))}
-                </select>
-                <button type="button"
-                        disabled={!confirmTo}
-                        onClick={() => { confirmPlace(last.event.event_id, confirmTo); setConfirmTo(""); }}>
-                  Confirm
-                </button>
-                <button type="button" className="ghost" onClick={() => setLast(null)}>
-                  Ignore
-                </button>
-              </div>
-              <p className="muted small">
-                Ignoring is fine. The scan is already recorded and simply stays
-                flagged unconfirmed.
-              </p>
-            </div>
-          )}
         </div>
       )}
-    </div>
+    </Feedback>
   );
 }

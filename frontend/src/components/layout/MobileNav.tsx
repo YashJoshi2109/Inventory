@@ -1,6 +1,9 @@
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { LayoutDashboard, Package, QrCode, Bell, BrainCircuit, MapPin, MoreHorizontal, LogOut, Settings, Camera, Shield, MessageSquareHeart, Upload } from "lucide-react";
 import { clsx } from "clsx";
+import {
+  MobileNav as SharedMobileNav, MobileNavItemBody, MobileNavFabBody, mobileNavItemClassName,
+} from "@sear/ui";
 import { useQuery } from "@tanstack/react-query";
 import { transactionsApi } from "@/api/transactions";
 import { rateLimitApi } from "@/api/rateLimit";
@@ -57,180 +60,8 @@ export function MobileNav() {
     setMoreOpen(false);
   }, [location.pathname]);
 
-  return (
-    <nav
-      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 safe-bottom"
-      style={{
-        background: "var(--bg-mobile-nav)",
-        backdropFilter: "blur(24px) saturate(1.8)",
-        borderTop: "1px solid var(--border-subtle)",
-        transition: "background 0.25s ease",
-      }}
-    >
-      {/* AI rate limit indicator — tiny pill bottom-left */}
-      <div
-        className="pointer-events-none absolute left-3 bottom-1 flex items-center gap-1 px-2 py-0.5 rounded-full"
-        style={{
-          fontSize: 9,
-          background: "rgba(var(--accent-rgb,37,99,235),0.08)",
-          border: "1px solid rgba(var(--accent-rgb,37,99,235),0.14)",
-          color: "var(--text-muted)",
-        }}
-      >
-        AI {chatRateLimit?.remaining ?? "?"}/{chatRateLimit?.limit ?? "?"}/min
-      </div>
-
-      {/* Nav row — 64px tall */}
-      <div className="flex items-end justify-around px-2" style={{ height: 64 }}>
-
-        {/* Left two items: Home, Items */}
-        {primaryNav.slice(0, 2).map(({ to, label, icon: Icon }) => (
-          <NavLink
-            key={to}
-            to={to}
-            className="flex flex-col items-center justify-end gap-0.5 min-w-0 flex-1 pb-2"
-          >
-            {({ isActive }) => (
-              <>
-                <div
-                  className="flex items-center justify-center rounded-xl transition-all duration-150"
-                  style={{
-                    width: 40,
-                    height: 32,
-                    background: isActive
-                      ? "rgba(var(--accent-rgb,37,99,235),0.10)"
-                      : "transparent",
-                    color: isActive ? "var(--accent)" : "var(--text-muted)",
-                  }}
-                >
-                  <Icon size={22} />
-                </div>
-                <span
-                  className="text-[10px] font-medium leading-none"
-                  style={{
-                    color: isActive ? "var(--accent)" : "var(--text-muted)",
-                  }}
-                >
-                  {label}
-                </span>
-              </>
-            )}
-          </NavLink>
-        ))}
-
-        {/* Center Scan button — raised */}
-        <NavLink
-          to="/scan"
-          className="flex flex-col items-center justify-end gap-0.5 min-w-0 flex-1 pb-2"
-        >
-          {({ isActive }) => (
-            <>
-              <div
-                className="flex items-center justify-center rounded-2xl transition-all duration-200"
-                style={{
-                  width: 56,
-                  height: 56,
-                  marginBottom: -16,
-                  transform: isActive ? "scale(1.08)" : "scale(1)",
-                  background: "linear-gradient(135deg, var(--accent), var(--accent-hover, #1d4ed8))",
-                  boxShadow: "0 4px 20px rgba(var(--accent-rgb,37,99,235),0.40)",
-                }}
-              >
-                <QrCode size={24} className="text-white" />
-              </div>
-              <span
-                className="text-[10px] font-medium leading-none"
-                style={{
-                  color: isActive ? "var(--accent)" : "var(--text-muted)",
-                  marginTop: 20,
-                }}
-              >
-                Scan
-              </span>
-            </>
-          )}
-        </NavLink>
-
-        {/* Locations */}
-        {primaryNav.slice(3, 4).map(({ to, label, icon: Icon }) => (
-          <NavLink
-            key={to}
-            to={to}
-            className="flex flex-col items-center justify-end gap-0.5 min-w-0 flex-1 pb-2"
-          >
-            {({ isActive }) => (
-              <>
-                <div
-                  className="flex items-center justify-center rounded-xl transition-all duration-150"
-                  style={{
-                    width: 40,
-                    height: 32,
-                    background: isActive
-                      ? "rgba(var(--accent-rgb,37,99,235),0.10)"
-                      : "transparent",
-                    color: isActive ? "var(--accent)" : "var(--text-muted)",
-                  }}
-                >
-                  <Icon size={22} />
-                </div>
-                <span
-                  className="text-[10px] font-medium leading-none"
-                  style={{
-                    color: isActive ? "var(--accent)" : "var(--text-muted)",
-                  }}
-                >
-                  {label}
-                </span>
-              </>
-            )}
-          </NavLink>
-        ))}
-
-        {/* More button */}
-        <button
-          type="button"
-          onClick={() => setMoreOpen((v) => !v)}
-          className="flex flex-col items-center justify-end gap-0.5 min-w-0 flex-1 pb-2 relative"
-        >
-          <div
-            className="flex items-center justify-center rounded-xl transition-all duration-150"
-            style={{
-              width: 40,
-              height: 32,
-              background: isMoreActive
-                ? "rgba(var(--accent-rgb,37,99,235),0.10)"
-                : "transparent",
-              color: isMoreActive ? "var(--accent)" : "var(--text-muted)",
-            }}
-          >
-            <MoreHorizontal size={22} />
-          </div>
-          <span
-            className="text-[10px] font-medium leading-none"
-            style={{
-              color: isMoreActive ? "var(--accent)" : "var(--text-muted)",
-            }}
-          >
-            More
-          </span>
-
-          {alertCount > 0 && (
-            <span
-              className="absolute top-0.5 right-1.5 flex items-center justify-center font-bold text-white"
-              style={{
-                width: 15,
-                height: 15,
-                fontSize: 8,
-                borderRadius: 999,
-                background: "#ef4444",
-              }}
-            >
-              {alertCount > 9 ? "9+" : alertCount}
-            </span>
-          )}
-        </button>
-      </div>
-
+  const moreSheet = (
+    <>
       {/* More sheet */}
       {moreOpen && (
         <>
@@ -603,6 +434,70 @@ export function MobileNav() {
           </div>
         </>
       )}
-    </nav>
+    </>
+  );
+
+  return (
+    <SharedMobileNav
+      adornment={
+        /* AI rate limit indicator — tiny pill bottom-left */
+        <div
+          className="pointer-events-none absolute left-3 bottom-1 flex items-center gap-1 px-2 py-0.5 rounded-full"
+          style={{
+            fontSize: 9,
+            background: "rgba(var(--accent-rgb,37,99,235),0.08)",
+            border: "1px solid rgba(var(--accent-rgb,37,99,235),0.14)",
+            color: "var(--text-muted)",
+          }}
+        >
+          AI {chatRateLimit?.remaining ?? "?"}/{chatRateLimit?.limit ?? "?"}/min
+        </div>
+      }
+      after={moreSheet}
+    >
+        {/* Left two items: Home, Items */}
+        {primaryNav.slice(0, 2).map(({ to, label, icon }) => (
+          <NavLink key={to} to={to} className={mobileNavItemClassName}>
+            {({ isActive }) => <MobileNavItemBody icon={icon} label={label} active={isActive} />}
+          </NavLink>
+        ))}
+
+        {/* Center Scan button — raised */}
+        <NavLink to="/scan" className={mobileNavItemClassName}>
+          {({ isActive }) => <MobileNavFabBody icon={QrCode} label="Scan" active={isActive} />}
+        </NavLink>
+
+        {/* Locations */}
+        {primaryNav.slice(3, 4).map(({ to, label, icon }) => (
+          <NavLink key={to} to={to} className={mobileNavItemClassName}>
+            {({ isActive }) => <MobileNavItemBody icon={icon} label={label} active={isActive} />}
+          </NavLink>
+        ))}
+
+        {/* More button */}
+        <button
+          type="button"
+          onClick={() => setMoreOpen((v) => !v)}
+          aria-expanded={moreOpen}
+          className={clsx(mobileNavItemClassName, "relative")}
+        >
+          <MobileNavItemBody icon={MoreHorizontal} label="More" active={isMoreActive} />
+
+          {alertCount > 0 && (
+            <span
+              className="absolute top-0.5 right-1.5 flex items-center justify-center font-bold text-white"
+              style={{
+                width: 15,
+                height: 15,
+                fontSize: 8,
+                borderRadius: 999,
+                background: "#dc2626",
+              }}
+            >
+              {alertCount > 9 ? "9+" : alertCount}
+            </span>
+          )}
+        </button>
+    </SharedMobileNav>
   );
 }

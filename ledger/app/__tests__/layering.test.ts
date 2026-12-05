@@ -80,7 +80,16 @@ describe("UI layering", () => {
      * by name keeps this rule about what it is for -- domain, persistence and
      * CSV logic staying out of React -- rather than banning app-local files.
      */
+    /**
+     * `@sear/ui` is the lab's shared design system (packages/ui): presentation
+     * only, with no store, router or network code, and its own rule against
+     * runtime dependencies. lucide-react is inline SVG icons; react-hot-toast
+     * renders toasts. None of the three can reach domain, persistence or CSV.
+     */
     const allowed = (spec: string) =>
+      spec === "@sear/ui" ||
+      spec === "lucide-react" ||
+      spec === "react-hot-toast" ||
       spec === "react" ||
       spec.startsWith("react/") ||
       spec.startsWith("react-dom") ||

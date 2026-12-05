@@ -5,7 +5,10 @@ import {
   ClipboardList, Upload, Users,
   Beaker, BrainCircuit, Bell, LogOut, Bot, Settings, Camera, Zap, Wifi, FlaskConical,
 } from "lucide-react";
-import { clsx } from "clsx";
+import {
+  Sidebar as SharedSidebar, SidebarBrand, SidebarSection, SidebarItemBody, CountBadge,
+  sidebarItemClassName, sidebarItemStyle,
+} from "@sear/ui";
 import { useAuthStore } from "@/store/auth";
 import { useSandboxStore } from "@/store/sandbox";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -63,151 +66,39 @@ export function Sidebar() {
   const renderedGroups = new Set<string>();
 
   return (
-    <aside
-      className="hidden lg:flex flex-col w-64 shrink-0 relative"
-      style={{
-        background: "var(--bg-sidebar)",
-        backdropFilter: "blur(24px) saturate(1.8)",
-        borderRight: "1px solid var(--border-subtle)",
-        transition: "background 0.25s ease",
-      }}
+    <SharedSidebar
+      brand={<SidebarBrand icon={Beaker} title="SEAR Lab" subtitle="Inventory v1.0" />}
+      footer={<><SandboxToggle /><UserCard /></>}
     >
-      {/* Logo area */}
-      <div
-        className="flex items-center gap-3 px-5 shrink-0"
-        style={{
-          height: 64,
-          borderBottom: "1px solid var(--border-subtle)",
-        }}
-      >
-        <div
-          className="w-9 h-9 rounded-2xl flex items-center justify-center animate-glow-pulse shrink-0"
-          style={{
-            background: "linear-gradient(135deg, var(--accent), #1d4ed8)",
-            boxShadow: "0 0 16px rgba(37,99,235,0.35)",
-          }}
-        >
-          <Beaker size={18} className="text-white" />
-        </div>
-        <div>
-          <p
-            style={{
-              fontFamily: "'Syne', sans-serif",
-              fontWeight: 700,
-              fontSize: 15,
-              color: "var(--text-primary)",
-              lineHeight: 1.2,
-            }}
-          >
-            SEAR Lab
-          </p>
-          <p style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            Inventory v1.0
-          </p>
-        </div>
-      </div>
+      {navItems.map(({ to, label, icon, highlight2, highlight3, roles, group }) => {
+        if (roles && !hasRole(...roles)) return null;
 
-      {/* Navigation */}
-      <nav className="flex-1 px-3 py-4 overflow-y-auto scrollbar-none" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-        {navItems.map(({ to, label, icon: Icon, highlight, highlight2, highlight3, roles, group }) => {
-          if (roles && !hasRole(...roles)) return null;
-
-          // Render section label once per group
-          let groupLabel: React.ReactNode = null;
-          if (group && !renderedGroups.has(group)) {
-            // For Admin, only show if user has the role
-            if (group === "Admin" && !hasRole("admin", "manager")) {
-              // skip label too
-            } else {
-              renderedGroups.add(group);
-              groupLabel = (
-                <div
-                  key={`group-${group}`}
-                  style={{
-                    fontSize: 10,
-                    fontWeight: 600,
-                    letterSpacing: "0.12em",
-                    textTransform: "uppercase",
-                    color: "var(--text-muted)",
-                    paddingLeft: 12,
-                    paddingTop: 12,
-                    paddingBottom: 4,
-                  }}
-                >
-                  {group}
-                </div>
-              );
-            }
+        // Render section label once per group
+        let groupLabel: React.ReactNode = null;
+        if (group && !renderedGroups.has(group)) {
+          // For Admin, only show if user has the role
+          if (!(group === "Admin" && !hasRole("admin", "manager"))) {
+            renderedGroups.add(group);
+            groupLabel = <SidebarSection key={`group-${group}`}>{group}</SidebarSection>;
           }
+        }
 
-          const item = (
-            <NavLink
-              key={to}
-              to={to}
-              className="flex items-center gap-3 text-sm font-medium transition-all duration-150 relative"
-              style={({ isActive }) => ({
-                padding: "8px 12px",
-                borderRadius: 10,
-                textDecoration: "none",
-                color: isActive
-                  ? "var(--accent)"
-                  : "var(--text-secondary)",
-                background: isActive
-                  ? `rgba(var(--accent-rgb, 37,99,235), 0.08)`
-                  : "transparent",
-              })}
-            >
-              {({ isActive }) => (
-                <>
-                  {/* Left border indicator for active state */}
-                  {isActive && (
-                    <span
-                      style={{
-                        position: "absolute",
-                        left: 0,
-                        top: "20%",
-                        height: "60%",
-                        width: 3,
-                        borderRadius: "0 3px 3px 0",
-                        background: "var(--accent)",
-                      }}
-                    />
-                  )}
-
-                  <Icon
-                    size={17}
-                    style={{
-                      opacity: isActive ? 1 : 0.55,
-                      color: isActive
-                        ? highlight2
-                          ? "#8b5cf6"
-                          : highlight3
-                          ? "#f59e0b"
-                          : "var(--accent)"
-                        : "var(--text-secondary)",
-                      flexShrink: 0,
-                      transition: "color 0.15s, opacity 0.15s",
-                    }}
-                  />
-
-                  <span
-                    className="flex-1 truncate"
-                    style={{
-                      color: isActive
-                        ? highlight2
-                          ? "#7c3aed"
-                          : highlight3
-                          ? "#d97706"
-                          : "var(--accent)"
-                        : "var(--text-secondary)",
-                      transition: "color 0.15s",
-                    }}
-                  >
-                    {label}
-                  </span>
-
-                  {/* AI Copilot pill */}
-                  {label === "AI Copilot" && (
+        const item = (
+          <NavLink
+            key={to}
+            to={to}
+            className={sidebarItemClassName}
+            style={({ isActive }) => sidebarItemStyle(isActive)}
+          >
+            {({ isActive }) => (
+              <SidebarItemBody
+                icon={icon}
+                label={label}
+                active={isActive}
+                activeIconColor={highlight2 ? "#8b5cf6" : highlight3 ? "#f59e0b" : undefined}
+                activeTextColor={highlight2 ? "#7c3aed" : highlight3 ? "#d97706" : undefined}
+                trailing={
+                  label === "AI Copilot" ? (
                     <span
                       style={{
                         fontSize: 9,
@@ -223,40 +114,18 @@ export function Sidebar() {
                     >
                       New
                     </span>
-                  )}
+                  ) : label === "Alerts" ? (
+                    <CountBadge count={alertCount} />
+                  ) : null
+                }
+              />
+            )}
+          </NavLink>
+        );
 
-                  {/* Alerts badge */}
-                  {label === "Alerts" && alertCount > 0 && (
-                    <span
-                      style={{
-                        fontSize: 10,
-                        fontWeight: 700,
-                        padding: "2px 6px",
-                        borderRadius: 999,
-                        minWidth: 20,
-                        textAlign: "center",
-                        background: "#ef4444",
-                        color: "white",
-                      }}
-                    >
-                      {alertCount > 9 ? "9+" : alertCount}
-                    </span>
-                  )}
-                </>
-              )}
-            </NavLink>
-          );
-
-          return groupLabel ? [groupLabel, item] : item;
-        })}
-      </nav>
-
-      {/* Sandbox toggle */}
-      <SandboxToggle />
-
-      {/* User card */}
-      <UserCard />
-    </aside>
+        return groupLabel ? [groupLabel, item] : item;
+      })}
+    </SharedSidebar>
   );
 }
 

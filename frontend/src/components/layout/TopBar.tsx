@@ -1,5 +1,6 @@
 import { useLocation } from "react-router-dom";
-import { LogOut, Mail, Search, Sun, Moon } from "lucide-react";
+import { LogOut, Mail, Search } from "lucide-react";
+import { TopBar as SharedTopBar, TopBarIconButton, ThemeToggle, UserAvatar } from "@sear/ui";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -49,40 +50,7 @@ export function TopBar() {
   };
 
   return (
-    <header
-      className="glass-topbar px-4 lg:px-6 flex items-center gap-3 shrink-0 relative"
-      style={{
-        height: 58,
-        borderBottom: "1px solid var(--border-subtle)",
-        transition: "background 0.25s ease",
-        zIndex: 50,
-      }}
-    >
-      {/* Page title */}
-      <h1
-        className="lg:hidden text-base font-bold shrink-0"
-        style={{ color: "var(--text-primary)" }}
-      >
-        {title}
-      </h1>
-      <h1
-        className="hidden lg:block shrink-0"
-        style={{
-          fontFamily: "'Syne', sans-serif",
-          fontWeight: 700,
-          fontSize: 18,
-          color: "var(--text-primary)",
-          lineHeight: 1,
-        }}
-      >
-        {title}
-      </h1>
-
-      {/* Professor notch */}
-      <ProfessorCard />
-
-      <div className="flex-1" />
-
+    <SharedTopBar title={title} afterTitle={<ProfessorCard />}>
       {/* Email service status badge */}
       {user && emailStatus?.active_provider === "brevo" && emailStatus.daily_limit_hint != null && (
         <div
@@ -118,6 +86,7 @@ export function TopBar() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search items..."
+            aria-label="Search items"
             className="focus:outline-none transition-all"
             style={{
               paddingLeft: 36,
@@ -142,30 +111,7 @@ export function TopBar() {
         </div>
       </form>
 
-      {/* Theme toggle */}
-      <button
-        onClick={toggle}
-        title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
-        className="flex items-center justify-center shrink-0 transition-all duration-150"
-        style={{
-          width: 36,
-          height: 36,
-          borderRadius: 10,
-          background: "var(--bg-input, rgba(0,0,0,0.04))",
-          border: "1px solid var(--border-subtle)",
-          color: "var(--text-secondary)",
-        }}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.borderColor = "var(--accent)";
-          e.currentTarget.style.color = "var(--accent)";
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.borderColor = "var(--border-subtle)";
-          e.currentTarget.style.color = "var(--text-secondary)";
-        }}
-      >
-        {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-      </button>
+      <ThemeToggle theme={theme} onToggle={toggle} />
 
       {/* Desktop user actions */}
       {user && (
@@ -183,42 +129,19 @@ export function TopBar() {
             </p>
           </div>
 
-          {/* Avatar */}
-          <div
-            className="w-8 h-8 rounded-xl flex items-center justify-center text-sm font-bold text-white shrink-0"
-            style={{
-              background: "linear-gradient(135deg, var(--accent), #1d4ed8)",
-            }}
-          >
-            {user.full_name[0]?.toUpperCase()}
-          </div>
+          <UserAvatar name={user.full_name} />
 
           {/* Logout */}
-          <button
+          <TopBarIconButton
             onClick={onLogout}
-            className="inline-flex items-center justify-center transition-all duration-150"
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 10,
-              background: "var(--bg-input, rgba(0,0,0,0.04))",
-              border: "1px solid var(--border-subtle)",
-              color: "var(--text-secondary)",
-            }}
             title="Logout"
-            onMouseEnter={(e) => {
-              e.currentTarget.style.borderColor = "#ef4444";
-              e.currentTarget.style.color = "#ef4444";
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.borderColor = "var(--border-subtle)";
-              e.currentTarget.style.color = "var(--text-secondary)";
-            }}
+            aria-label="Logout"
+            className="hover:!border-[#ef4444] hover:!text-[#ef4444]"
           >
             <LogOut size={15} />
-          </button>
+          </TopBarIconButton>
         </div>
       )}
-    </header>
+    </SharedTopBar>
   );
 }

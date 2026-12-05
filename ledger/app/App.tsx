@@ -1,4 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
+import { Toaster } from "react-hot-toast";
+import {
+  ClipboardList, FlaskConical, HeartPulse, LayoutDashboard, LogOut, Package, QrCode, ScanLine,
+} from "lucide-react";
+import {
+  AppShell, Badge, Card, CountBadge, MobileNav, MobileNavButton, ShellBanner, Sidebar,
+  SidebarBrand, SidebarButton, SkeletonApp, ThemeToggle, TopBar, TopBarIconButton, UserAvatar,
+  toasterProps,
+} from "@sear/ui";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 import { bootApp, type BootedApp } from "./boot.ts";
 import { NameGate } from "./components/NameGate.tsx";
@@ -10,6 +19,22 @@ import { HealthPanel } from "./components/HealthPanel.tsx";
 import type { EventRow, ItemRow, StatusView, StoreMeta } from "../service/types.ts";
 
 type Tab = "scan" | "status" | "items" | "log" | "health";
+
+/**
+ * Top-level navigation. Five entries: within Hick's and Miller's bound of
+ * seven, and the same five on every screen size. The accessible names are the
+ * lowercase tab ids the e2e suite (and a screen-reader user) asks for.
+ */
+const NAV: { id: Tab; label: string; title: string; icon: typeof QrCode }[] = [
+  { id: "scan", label: "Scan", title: "Scan", icon: QrCode },
+  { id: "status", label: "Status", title: "Status", icon: LayoutDashboard },
+  { id: "items", label: "Items", title: "Items", icon: Package },
+  { id: "log", label: "Log", title: "Event log", icon: ClipboardList },
+  { id: "health", label: "Health", title: "Health", icon: HeartPulse },
+];
+
+/** Bottom-nav order on phones: Scan sits raised in the middle, under the thumb. */
+const MOBILE_ORDER: Tab[] = ["status", "items", "scan", "log", "health"];
 
 export function App() {
   const [booted, setBooted] = useState<BootedApp | null>(null);
@@ -43,87 +68,168 @@ export function App() {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
+  const toggleTheme = () => setTheme(theme === "dark" ? "light" : "dark");
+
   if (bootError) {
-    return <div className="gate"><h1>Could not start</h1><p className="error">{bootError}</p></div>;
+    return (
+      <main className="min-h-dvh flex items-center justify-center p-4">
+        <Card elevated className="max-w-md w-full p-6 space-y-2">
+          <h1 className="font-display text-xl font-bold" style={{ color: "var(--text-primary)" }}>
+            Could not start
+          </h1>
+          <p role="alert" style={{ color: "var(--accent-danger)" }}>{bootError}</p>
+        </Card>
+      </main>
+    );
   }
-  if (!booted) return <div className="gate"><p>Starting…</p></div>;
+  if (!booted) {
+    return (
+      <div aria-busy="true" aria-label="Starting">
+        <SkeletonApp />
+      </div>
+    );
+  }
 
   if (!user) {
     return (
-      <NameGate onPick={(name) => { booted.service.setUser(name); setUser(name); }} />
+      <NameGate
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onPick={(name) => { booted.service.setUser(name); setUser(name); setTab("scan"); }}
+      />
     );
   }
 
   const conflictCount = status?.conflicts.length ?? 0;
   const unknownCount = status?.unknownScans.length ?? 0;
+  const healthCount = conflictCount + unknownCount;
+  const healthHint = `${conflictCount} conflict(s), ${unknownCount} unknown scan(s)`;
+  const current = NAV.find((n) => n.id === tab)!;
 
   return (
-    <div className="app">
-      {booted.hostMeta?.demoMode && (
-        <p className="demo-banner" role="status">
-          DEMO MODE — everything you do here is written to <code>data-demo/</code>.
-          The real ledgers are untouched. Close and reopen without{" "}
-          <code>--demo</code> for the real thing.
-        </p>
-      )}
-      <header>
-        <div>
-          <strong>RAID Lab Inventory Ledger</strong>
-          <span className="muted"> — {booted.degraded ? "offline, no host" : "offline, host connected"}</span>
-        </div>
-        <div className="who">
-          {user} · <span className="mono">{storeMeta?.deviceId}</span>
-          <button type="button" className="ghost theme-toggle"
-                  aria-label={theme === "dark" ? "switch to light" : "switch to dark"}
-                  onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
-            {theme === "dark" ? "Light" : "Dark"}
-          </button>
-        </div>
-      </header>
-
-      <nav>
-        {(["scan", "status", "items", "log", "health"] as const).map((t) => (
-          <button
-            key={t}
-            className={tab === t ? "tab active" : "tab"}
-            onClick={() => setTab(t)}
-            // The badge is decorative duplication of what the Health tab lists.
-            // Excluding it from the accessible name keeps that name stable as
-            // "health" rather than "health 2", which a screen reader would read
-            // as a meaningless number anyway.
-            aria-label={t}
-          >
-            {t}
-            {t === "health" && (conflictCount + unknownCount > 0) && (
-              <span
-                className="badge"
-                aria-hidden="true"
-                title={`${conflictCount} conflict(s), ${unknownCount} unknown scan(s)`}
+    <AppShell
+      sidebar={
+        <Sidebar
+          brand={<SidebarBrand icon={ScanLine} title="SEAR Lab" subtitle="Inventory Ledger · offline" />}
+          footer={
+            <div className="px-3 py-3 shrink-0" style={{ borderTop: "1px solid var(--border-subtle)" }}>
+              <div
+                className="flex items-center gap-3 px-3 py-2.5 rounded-xl"
+                style={{ background: "rgba(128,128,128,0.04)", border: "1px solid var(--border-card)" }}
               >
-                {conflictCount + unknownCount}
-              </span>
-            )}
-          </button>
-        ))}
-      </nav>
-
-      <main>
-        {tab === "scan" && <ScanPanel service={booted.service} onChanged={refresh} />}
-        {tab === "status" && <StatusTable status={status} />}
-        {tab === "items" && (
-          <ItemsPanel service={booted.service} items={items} onChanged={refresh} />
-        )}
-        {tab === "log" && <LogPanel events={events} />}
-        {tab === "health" && (
-          <HealthPanel
-            status={status}
-            hostMeta={booted.hostMeta}
-            storeMeta={storeMeta}
-            report={booted.report}
-            degraded={booted.degraded}
-          />
-        )}
-      </main>
-    </div>
+                <UserAvatar name={user} />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold truncate" style={{ color: "var(--text-primary)" }}>{user}</p>
+                  <p className="text-[11px] truncate font-mono" style={{ color: "var(--text-muted)" }}>
+                    {storeMeta?.deviceId ?? "—"}
+                  </p>
+                </div>
+                <TopBarIconButton
+                  aria-label="Change user"
+                  title="Change user"
+                  onClick={() => setUser("")}
+                >
+                  <LogOut size={14} aria-hidden="true" />
+                </TopBarIconButton>
+              </div>
+            </div>
+          }
+        >
+          {NAV.map((n) => (
+            // The count sits beside the button, not inside it: the button's
+            // name stays "health" rather than "health 2", and axe's
+            // label-in-name rule sees no visible text missing from the name.
+            <div key={n.id} className="relative">
+              <SidebarButton
+                icon={n.icon}
+                label={n.label}
+                aria-label={n.id}
+                active={tab === n.id}
+                onClick={() => setTab(n.id)}
+              />
+              {n.id === "health" && (
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                  <CountBadge count={healthCount} label={healthHint} />
+                </span>
+              )}
+            </div>
+          ))}
+        </Sidebar>
+      }
+      topbar={
+        <TopBar title={current.title} titleAs="p">
+          <Badge variant={booted.degraded ? "warning" : "success"} dot className="hidden sm:inline-flex">
+            {booted.degraded ? "No host · browser only" : "Offline · host connected"}
+          </Badge>
+          <ThemeToggle theme={theme} onToggle={toggleTheme} />
+          <div className="hidden lg:flex items-center gap-3">
+            <div className="text-right leading-tight">
+              <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>Scanning as</p>
+              <p className="text-sm font-semibold max-w-[180px] truncate" style={{ color: "var(--text-primary)" }}>
+                {user}
+              </p>
+            </div>
+            <UserAvatar name={user} />
+          </div>
+        </TopBar>
+      }
+      banner={
+        booted.hostMeta?.demoMode && (
+          <ShellBanner tone="warning" icon={<FlaskConical size={13} aria-hidden="true" />}>
+            DEMO MODE — everything you do here is written to <code>data-demo/</code>. The real
+            ledgers are untouched. Close and reopen without <code>--demo</code> for the real thing.
+          </ShellBanner>
+        )
+      }
+      mobileNav={
+        <MobileNav>
+          {MOBILE_ORDER.map((id) => {
+            const n = NAV.find((x) => x.id === id)!;
+            return (
+              <MobileNavButton
+                key={id}
+                icon={n.icon}
+                label={n.label}
+                aria-label={n.id}
+                active={tab === id}
+                primary={id === "scan"}
+                onClick={() => setTab(id)}
+                badge={id === "health" && healthCount > 0 ? (
+                  // Drawn by CSS from an attribute, so it adds no text to the
+                  // button and its name stays "health".
+                  <span
+                    aria-hidden="true"
+                    data-count={healthCount > 9 ? "9+" : String(healthCount)}
+                    className="absolute -top-1 -right-1 flex items-center justify-center font-bold text-white after:content-[attr(data-count)]"
+                    style={{ width: 16, height: 16, fontSize: 9, borderRadius: 999, background: "#dc2626" }}
+                  />
+                ) : null}
+              />
+            );
+          })}
+        </MobileNav>
+      }
+      overlay={<Toaster {...toasterProps} />}
+    >
+      {tab === "scan" && (
+        <ScanPanel service={booted.service} user={user} onChanged={refresh} />
+      )}
+      {tab === "status" && (
+        <StatusTable status={status} events={events} onGoToItems={() => setTab("items")} />
+      )}
+      {tab === "items" && (
+        <ItemsPanel service={booted.service} items={items} onChanged={refresh} />
+      )}
+      {tab === "log" && <LogPanel events={events} />}
+      {tab === "health" && (
+        <HealthPanel
+          status={status}
+          hostMeta={booted.hostMeta}
+          storeMeta={storeMeta}
+          report={booted.report}
+          degraded={booted.degraded}
+        />
+      )}
+    </AppShell>
   );
 }

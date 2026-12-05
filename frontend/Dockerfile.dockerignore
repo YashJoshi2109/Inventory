@@ -1,0 +1,8 @@
+# Used with frontend/Dockerfile, whose build context is the repository root.
+# Only the frontend and the shared design system are sent to the builder.
+*
+!frontend
+!packages/ui
+frontend/node_modules
+frontend/dist
+frontend/dev-dist
