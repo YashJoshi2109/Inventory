@@ -11,7 +11,8 @@
     "smoketest": "playwright test e2e/smoke",
     "smoketest:api": "playwright test e2e/smoke/api.spec.ts",
     "smoketest:install": "playwright install chromium",
-    "smoketest:ui": "playwright test e2e/smoke --ui"
+    "smoketest:ui": "playwright test e2e/smoke --ui",
+    "build:with-ledger": "npm run build && npm --prefix ../ledger ci && LEDGER_PWA_OUT_DIR=../frontend/dist/ledger npm --prefix ../ledger run build:pwa"
   },
   "dependencies": {
     "@react-three/drei": "^9.121.4",
