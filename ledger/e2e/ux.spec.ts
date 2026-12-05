@@ -144,7 +144,7 @@ test("Fitts: primary actions are at least 44 px and stay put", async ({ page }) 
     expect(Math.abs(after![k] - before![k]), `Log button ${k}`).toBeLessThanOrEqual(1);
   }
 
-  for (const name of ["scan", "status", "items", "log", "health"]) {
+  for (const name of ["scan", "status", "items", "log", "sync", "health"]) {
     const box = await page.getByRole("button", { name, exact: true }).boundingBox();
     expect(box!.height, `nav ${name}`).toBeGreaterThanOrEqual(44);
   }
@@ -155,7 +155,7 @@ test("Fitts: primary actions are at least 44 px and stay put", async ({ page }) 
 
   // On a phone the same targets live in the bottom bar, each at least 44 px.
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const name of ["scan", "status", "items", "log", "health"]) {
+  for (const name of ["scan", "status", "items", "log", "sync", "health"]) {
     const box = await page.getByRole("button", { name, exact: true }).boundingBox();
     expect(box!.height, `mobile nav ${name}`).toBeGreaterThanOrEqual(44);
     expect(box!.width, `mobile nav ${name}`).toBeGreaterThanOrEqual(44);
@@ -175,6 +175,24 @@ test("Hick and Miller: no more than 7 top-level navigation entries", async ({ pa
   await page.setViewportSize({ width: 390, height: 844 });
   const phone = await page.getByRole("navigation", { name: "Main" }).getByRole("button").count();
   expect(phone).toBeLessThanOrEqual(7);
+});
+
+test("the scan box's placeholder fits on a phone, untruncated", async ({ page }) => {
+  await isolate(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(host.url);
+  await login(page);
+  const fit = await page.getByLabel("scan input").evaluate((el) => {
+    const input = el as HTMLInputElement;
+    const cs = getComputedStyle(input);
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const text = ctx.measureText(input.placeholder).width;
+    const room = input.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    return { text, room, placeholder: input.placeholder };
+  });
+  expect(fit.text, `"${fit.placeholder}" needs ${fit.text}px, has ${fit.room}px`).toBeLessThanOrEqual(fit.room);
+  expect(external).toEqual([]);
 });
 
 const VIEWPORTS = [
@@ -206,7 +224,7 @@ for (const vp of VIEWPORTS) for (const theme of ["light", "dark"] as const) {
     await page.getByRole("button", { name: "Log", exact: true }).click();
     await expect(page.getByText(/no matching item/i)).toBeVisible();
     await audit("scan");
-    for (const name of ["status", "items", "log", "health"]) {
+    for (const name of ["status", "items", "log", "sync", "health"]) {
       await tab(page, name);
       await audit(name);
     }

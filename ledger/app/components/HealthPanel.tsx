@@ -111,7 +111,7 @@ export function HealthPanel({
             <ul className="text-sm space-y-2" style={{ color: "var(--text-primary)" }}>
               {status.conflicts.map((c, i) => (
                 <li key={i}>
-                  <strong>{c.type}</strong> on <span className="font-mono">{c.item_id}</span> — {c.detail}
+                  <strong>{c.kind}</strong> on <span className="font-mono">{c.item_id}</span> — {c.detail}
                 </li>
               ))}
             </ul>

@@ -13,5 +13,5 @@
     "skipLibCheck": true,
     "types": ["vitest/globals", "node"]
   },
-  "include": ["core", "scripts", "service", "store", "bridge", "node", "app"]
+  "include": ["core", "scripts", "service", "store", "bridge", "node"]
 }

@@ -130,7 +130,7 @@ export function ScanPanel({
                   ref={inputRef}
                   value={value}
                   onChange={(e) => setValue(e.target.value)}
-                  placeholder="Scan or type a code"
+                  placeholder="Scan a code"
                   aria-label="scan input"
                   aria-describedby="scan-hint"
                   autoComplete="off"
