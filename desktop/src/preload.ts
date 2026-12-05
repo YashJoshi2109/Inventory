@@ -1,0 +1,28 @@
+/**
+ * The renderer's only door to the main process.
+ *
+ * Runs sandboxed with context isolation, so it can reach `electron`'s
+ * contextBridge and ipcRenderer and nothing else. It exposes exactly the
+ * DesktopApi the ledger's bridge expects (ledger/bridge/desktop.ts), one
+ * invoke per method: no ipcRenderer, no generic send, no event emitter, no
+ * file paths chosen by the page beyond the sync-folder path the user typed.
+ */
+import { contextBridge, ipcRenderer } from "electron";
+import type { DesktopApi } from "../../ledger/bridge/desktop.ts";
+import { CH } from "./channels.ts";
+
+const api: DesktopApi = {
+  transport: "electron",
+  meta: () => ipcRenderer.invoke(CH.meta),
+  readAll: () => ipcRenderer.invoke(CH.readAll),
+  write: (rows) => ipcRenderer.invoke(CH.write, rows),
+  verifyPin: (pin) => ipcRenderer.invoke(CH.verifyPin, pin),
+  syncStatus: () => ipcRenderer.invoke(CH.syncStatus),
+  setSyncFolder: (path) => ipcRenderer.invoke(CH.setSyncFolder, path),
+  pickSyncFolder: () => ipcRenderer.invoke(CH.pickSyncFolder),
+  sync: () => ipcRenderer.invoke(CH.sync),
+  readShared: () => ipcRenderer.invoke(CH.readShared),
+  publishCheckpoint: (pin, files) => ipcRenderer.invoke(CH.publishCheckpoint, pin, files),
+};
+
+contextBridge.exposeInMainWorld("ledgerDesktop", Object.freeze(api));

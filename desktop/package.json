@@ -1,0 +1,31 @@
+{
+  "name": "inventory-ledger-desktop",
+  "productName": "Inventory Ledger",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The RAID Lab inventory ledger as a desktop program for Windows and macOS. Offline, no Python.",
+  "author": "SEAR Lab, UT Arlington",
+  "license": "UNLICENSED",
+  "main": "build/main.cjs",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:renderer": "npm --prefix ../ledger run build",
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "dist": "npm run build && electron-builder --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "zip:win": "node scripts/zip-win.mjs",
+    "test:e2e": "playwright test",
+    "screenshots": "playwright test --config playwright.screenshots.config.ts"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.62.1",
+    "@types/node": "22.20.1",
+    "electron": "45.4.1",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  }
+}

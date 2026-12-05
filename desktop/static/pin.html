@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Set Admin PIN</title>
+    <link rel="stylesheet" href="./pin.css" />
+    <script src="./pin.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>Set Admin PIN</h1>
+      <p class="hint">The PIN gates conflict resolution, voids, amends and checkpoints. It is stored
+        salted and hashed in config.ini and never shown again.</p>
+      <form id="form" novalidate>
+        <label id="current-row">Current PIN
+          <input id="current" type="password" autocomplete="off" />
+        </label>
+        <label>New PIN (at least 4 characters)
+          <input id="next" type="password" autocomplete="off" required minlength="4" />
+        </label>
+        <label>New PIN again
+          <input id="again" type="password" autocomplete="off" required minlength="4" />
+        </label>
+        <p id="message" role="status" aria-live="polite"></p>
+        <div class="actions">
+          <button type="button" id="cancel" class="secondary">Cancel</button>
+          <button type="submit" id="save">Save PIN</button>
+        </div>
+      </form>
+    </main>
+  </body>
+</html>

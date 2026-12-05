@@ -1,0 +1,19 @@
+/**
+ * IPC channel names, one per DesktopApi method (ledger/bridge/desktop.ts).
+ * Shared by the preload script and the main process so the two cannot drift.
+ */
+export const CH = {
+  meta: "ledger:meta",
+  readAll: "ledger:read-all",
+  write: "ledger:write",
+  verifyPin: "ledger:verify-pin",
+  syncStatus: "ledger:sync-status",
+  setSyncFolder: "ledger:set-sync-folder",
+  pickSyncFolder: "ledger:pick-sync-folder",
+  sync: "ledger:sync",
+  readShared: "ledger:read-shared",
+  publishCheckpoint: "ledger:publish-checkpoint",
+  /** The Set Admin PIN window's one call. */
+  changePin: "pin:change",
+  pinDialogInfo: "pin:info",
+} as const;

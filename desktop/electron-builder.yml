@@ -1,0 +1,54 @@
+# Packaging for the desktop program. No installer anywhere: a portable exe on
+# Windows (no admin rights, manual section 1) and an app bundle on macOS.
+appId: edu.uta.sear.inventoryledger
+productName: Inventory Ledger
+copyright: SEAR Lab, UT Arlington
+directories:
+  output: release
+files:
+  - package.json
+  - build/main.cjs
+  - build/preload.cjs
+  - build/pinPreload.cjs
+# The UI is served from resources/renderer by the app:// handler, outside the
+# asar, so the shipped bundle is byte-for-byte ledger/dist.
+extraResources:
+  - from: build/renderer
+    to: renderer
+  - from: build/static
+    to: static
+asar: true
+# Electron fuses, flipped at package time. Node-as-a-plain-runtime and
+# NODE_OPTIONS are off, so the exe cannot be repurposed as a Node interpreter.
+# The --inspect switch stays available because Playwright's Electron driver
+# needs it to run the e2e suite against this exact binary.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: true
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: false
+  grantFileProtocolExtraPrivileges: false
+  enableCookieEncryption: false
+mac:
+  target:
+    - target: dmg
+    - target: zip
+  category: public.app-category.productivity
+  # Ad-hoc signature: unsigned by a developer identity, so Gatekeeper asks once
+  # (right-click > Open; see README.txt). An unsigned arm64 binary would not run at all.
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  artifactName: InventoryLedger-mac-${arch}.${ext}
+dmg:
+  artifactName: InventoryLedger-mac-${arch}.${ext}
+win:
+  target:
+    - target: portable
+      arch: [x64]
+  executableName: InventoryLedger
+  signAndEditExecutable: true
+portable:
+  artifactName: InventoryLedger.exe
+  requestExecutionLevel: user
