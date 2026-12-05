@@ -208,8 +208,12 @@ for (const vp of VIEWPORTS) for (const theme of ["light", "dark"] as const) {
     await page.goto(host.url);
 
     const audit = async (screen: string) => {
-      // Let entry animations settle so colours are measured at rest.
+      // Let entry animations settle so colours are measured at rest. A fixed
+      // 400 ms was not always enough on a loaded CI runner: axe once caught the
+      // scan outcome card mid-fade and reported its text as low contrast.
       await page.waitForTimeout(400);
+      await page.waitForFunction(() =>
+        document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity));
       const result = await new AxeBuilder({ page })
         .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
         .analyze();
