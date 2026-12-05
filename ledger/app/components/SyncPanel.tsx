@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FolderSync, Gavel, KeyRound, RefreshCw, Save, ShieldCheck, Undo2, Upload } from "lucide-react";
+import { FolderOpen, FolderSync, Gavel, KeyRound, RefreshCw, Save, ShieldCheck, Undo2, Upload } from "lucide-react";
 import {
   Badge, Button, Card, EmptyState, Input, Page, PageHeader, SectionTitle,
 } from "@sear/ui";
@@ -120,6 +120,18 @@ export function SyncPanel({ service, status, onChanged }: {
                    hint="The shared OneDrive folder, e.g. RAID_Ledger_Sync."
                    value={folder} onChange={(e) => setFolder(e.target.value)} />
             <div className="flex flex-wrap gap-2">
+              {service.canPickSyncFolder() && (
+                <Button type="button" size="touch" variant="secondary" disabled={busy}
+                        leftIcon={<FolderOpen size={16} aria-hidden="true" />}
+                        onClick={() => void run("folder", async () => {
+                          const s = await service.pickSyncFolder();
+                          if (!s) return "No folder chosen; the sync folder is unchanged.";
+                          setFolder(s.syncFolder);
+                          return s.reachable ? "Sync folder saved." : "Saved, but that folder is not reachable.";
+                        })}>
+                  Choose folder…
+                </Button>
+              )}
               <Button type="submit" size="touch" variant="secondary" disabled={busy}
                       leftIcon={<Save size={16} aria-hidden="true" />}>
                 Save

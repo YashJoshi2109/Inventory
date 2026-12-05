@@ -603,6 +603,15 @@ export class LedgerService {
     return this.syncChannel.setFolder(path);
   }
 
+  /** True when the file side offers a native folder picker (the desktop program does). */
+  canPickSyncFolder(): boolean { return typeof this.syncChannel?.pickFolder === "function"; }
+
+  /** Opens the native folder picker; null when the user cancelled it. */
+  async pickSyncFolder(): Promise<SyncStatus | null> {
+    if (!this.syncChannel?.pickFolder) throw new Error("this program has no folder picker; type the path");
+    return this.syncChannel.pickFolder();
+  }
+
   /**
    * Push own files, pull everyone else's and the newest checkpoint, then take
    * the rows into this instance. Safe offline: an unreachable folder is a

@@ -14,6 +14,7 @@ import { DEFAULT_CONFIG, type LedgerConfig } from "../service/types.ts";
 import {
   HostMirror, HostPinVerifier, HostSync, NullMirror, probeHost, type HostMeta,
 } from "../bridge/client.ts";
+import { DesktopMirror, DesktopPinVerifier, DesktopSync, desktopApi } from "../bridge/desktop.ts";
 import { installNetGuard } from "../bridge/netGuard.ts";
 import type { BootstrapReport } from "../service/types.ts";
 
@@ -46,8 +47,12 @@ function fallbackDeviceId(): string {
 export async function bootApp(): Promise<BootedApp> {
   installNetGuard();
 
-  const hostMeta = await probeHost();
-  const mirror = hostMeta ? new HostMirror(hostMeta) : new NullMirror();
+  // Inside the desktop program the main process is the host, reached over
+  // the preload bridge rather than HTTP; everything below is the same.
+  const desktop = desktopApi();
+  const hostMeta = desktop ? await desktop.meta() : await probeHost();
+  const mirror = desktop ? new DesktopMirror(desktop)
+    : hostMeta ? new HostMirror(hostMeta) : new NullMirror();
 
   const config: LedgerConfig = {
     ...DEFAULT_CONFIG,
@@ -63,7 +68,8 @@ export async function bootApp(): Promise<BootedApp> {
   // is no config.ini, so admin actions are refused as "no PIN set".
   const service = new LedgerService({
     store, config, mirror,
-    ...(hostMeta ? { pin: new HostPinVerifier(), sync: new HostSync() } : {}),
+    ...(desktop ? { pin: new DesktopPinVerifier(desktop), sync: new DesktopSync(desktop) }
+      : hostMeta ? { pin: new HostPinVerifier(), sync: new HostSync() } : {}),
   });
 
   const report = await service.bootstrap();
