@@ -215,3 +215,69 @@ export interface BootstrapReport {
   /** Rows taken in from peers' files and checkpoints already held on disk. */
   importedShared?: { items: number; events: number };
 }
+
+// -- the cloud relay (phones; plan Phase 4) -------------------------------------
+
+/** Where this device stands with the cloud relay, for the "last synced to cloud" line. */
+export interface CloudSyncStatus {
+  /** True once this device holds a device token. */
+  connected: boolean;
+  deviceId: string;
+  /** The name it was registered under, if any. */
+  label: string;
+  /** The relay's API base, e.g. "/api/v1". */
+  endpoint: string;
+  /** Whether the browser thinks it is online right now. */
+  online: boolean;
+  /** When a sync last reached the relay and finished. Never a guess. */
+  lastSyncedUtc: string | null;
+  lastAttemptUtc: string | null;
+  /** Why the last attempt did not finish, or null. */
+  lastError: string | null;
+  /** The relay cursor already taken in. */
+  cursor: number;
+  /**
+   * Requests made to the cloud since this page loaded. The phone build is
+   * served by the cloud app's own origin, so netGuard counts these as local;
+   * this is the number that says how much left the device, and when.
+   */
+  requests: number;
+}
+
+/** What one cloud sync did. */
+export interface CloudSyncReport {
+  ok: boolean;
+  /** True when it did not try because the browser is offline. */
+  offline?: boolean;
+  error?: string;
+  at: string;
+  pushed: { items: number; events: number };
+  /** Rows the relay already held (a resend). */
+  duplicates: number;
+  /** Own files the folder rules would not push, with the reason. */
+  pushRefused: { file: string; reason: string }[];
+  /** event_ids the relay holds with a different payload than ours. */
+  relayCollisions: string[];
+  pulled: number;
+  imported: { items: number; events: number };
+  /** event_ids that arrived with a payload different from the row held here. */
+  collisions: string[];
+  skipped: { file: string; reason: string }[];
+}
+
+/** The store's union by event_id, as the cloud channel needs it. */
+export type ImportRows = (rows: { items: ItemRow[]; events: EventRow[] }) => Promise<{
+  itemsAdded: number; eventsAdded: number; collisions: string[];
+}>;
+
+/**
+ * The cloud relay, as the service sees it (service/cloudSync.ts). It carries
+ * out the plans core/cloudSync.ts makes; `importRows` is the store's union by
+ * event_id, the same one the sync folder uses.
+ */
+export interface CloudChannel {
+  status(): CloudSyncStatus;
+  connect(username: string, password: string, label: string): Promise<CloudSyncStatus>;
+  disconnect(): void;
+  sync(local: { items: ItemRow[]; events: EventRow[] }, importRows: ImportRows): Promise<CloudSyncReport>;
+}
