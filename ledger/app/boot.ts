@@ -16,7 +16,9 @@ import {
 } from "../bridge/client.ts";
 import { DesktopMirror, DesktopPinVerifier, DesktopSync, desktopApi } from "../bridge/desktop.ts";
 import { installNetGuard } from "../bridge/netGuard.ts";
+import { CloudSync } from "../service/cloudSync.ts";
 import type { BootstrapReport } from "../service/types.ts";
+import { registerOfflineShell, requestPersistence, type Persistence } from "./pwa.ts";
 
 export interface BootedApp {
   service: LedgerService;
@@ -24,6 +26,10 @@ export interface BootedApp {
   report: BootstrapReport;
   /** True when running with no local host: IndexedDB only, no CSV mirror. */
   degraded: boolean;
+  /** The installable phone build (`npm run build:pwa`), synced through the cloud. */
+  pwa: boolean;
+  /** Whether the browser agreed not to evict IndexedDB (phone build only). */
+  persistence: Persistence;
 }
 
 const FALLBACK_DEVICE_KEY = "raid_ledger_device_id";
@@ -48,8 +54,11 @@ export async function bootApp(): Promise<BootedApp> {
   installNetGuard();
 
   // Inside the desktop program the main process is the host, reached over
-  // the preload bridge rather than HTTP; everything below is the same.
+  // the preload bridge rather than HTTP; everything below is the same. The
+  // desktop wins even in a phone build: it has a real host and a folder.
   const desktop = desktopApi();
+  if (__LEDGER_PWA__ && !desktop) return bootPhone();
+
   const hostMeta = desktop ? await desktop.meta() : await probeHost();
   const mirror = desktop ? new DesktopMirror(desktop)
     : hostMeta ? new HostMirror(hostMeta) : new NullMirror();
@@ -74,5 +83,22 @@ export async function bootApp(): Promise<BootedApp> {
 
   const report = await service.bootstrap();
 
-  return { service, hostMeta, report, degraded: !hostMeta };
+  return { service, hostMeta, report, degraded: !hostMeta, pwa: false, persistence: "unsupported" };
+}
+
+/**
+ * The installable phone build. There is no host on a phone, so it does not
+ * look for one (on the cloud origin `/api/meta` is not a host, and asking
+ * would only be a wasted request). IndexedDB is the ledger; the cloud relay
+ * is how its rows meet everyone else's.
+ */
+async function bootPhone(): Promise<BootedApp> {
+  void registerOfflineShell();
+  const persistence = await requestPersistence();
+  const deviceId = fallbackDeviceId();
+  const store = new DexieLedgerStore({ deviceId });
+  const cloud = new CloudSync({ baseUrl: __LEDGER_CLOUD_API__, deviceId });
+  const service = new LedgerService({ store, config: DEFAULT_CONFIG, cloud });
+  const report = await service.bootstrap();
+  return { service, hostMeta: null, report, degraded: true, pwa: true, persistence };
 }

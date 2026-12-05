@@ -19,7 +19,7 @@ export function NameGate({
   return (
     <main className="min-h-dvh flex items-center justify-center px-4 py-10 relative">
       <div className="absolute top-4 right-4">
-        <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+        <ThemeToggle theme={theme} onToggle={onToggleTheme} className="touch-target" />
       </div>
       <Card elevated className="w-full max-w-md p-6 sm:p-8 space-y-6">
         <div className="flex items-center gap-3">

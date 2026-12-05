@@ -103,6 +103,17 @@ missing font, or an absolute URL. When the cloud app's palette changes, this fil
 copy that has to be changed with it — there is no shared stylesheet, because a program that
 imports one would need the network to render.
 
+**Two builds, one app.** `npm run build` is the host's offline bundle and must stay as it is:
+no service worker, no camera decoder, no relay code (`bundle.test.ts` checks all three).
+`npm run build:pwa` is the phone app served at `/ledger/` by the cloud app's Vercel project.
+Everything phone-only sits behind `__LEDGER_PWA__` (`app/env.d.ts`), which is `false` in the
+host build so it is tree-shaken, not merely unused. The phone syncs through the backend's
+relay (`/api/v1/ledger`), planned by `core/cloudSync.ts`, which runs the sync folder's own
+`planSync` over the relay described as a virtual folder; change the folder rules and the relay
+follows. The relay is a mirror of rows and computes no status. `ledger/bridge/` and `desktop/`
+belong to the desktop shell work and are not touched from the phone side. See
+`docs/MOBILE_PWA.md`.
+
 **Known defects, as of 2026-10-16.** Stated here because the standard prefers a status that
 fails honestly over one that reads as finished:
 

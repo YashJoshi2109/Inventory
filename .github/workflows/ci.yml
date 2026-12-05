@@ -19,6 +19,19 @@ jobs:
       run:
         working-directory: backend
 
+    # A throwaway PostgreSQL for the ledger relay tests (append-only, own rows
+    # only, dedupe, cursor paging, migration 013 down and up again).
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ledger_relay_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+
     steps:
       - uses: actions/checkout@v4
 
@@ -52,6 +65,101 @@ jobs:
           POSTGRES_PASSWORD: postgres
           DATABASE_SSL: "false"
           ENVIRONMENT: development
+
+      - name: Tests (ledger relay against PostgreSQL)
+        run: python -m pytest -q
+        env:
+          SECRET_KEY: ci-test-secret-key-32-chars-long!!
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: "5432"
+          POSTGRES_DB: ledger_relay_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          DATABASE_SSL: "false"
+          ENVIRONMENT: development
+          LEDGER_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ledger_relay_test
+          # A missing database fails the job instead of skipping the tests.
+          LEDGER_RELAY_REQUIRE_DB: "1"
+
+      - name: Migration 013 applies on top of 012 (offline SQL)
+        run: alembic upgrade 012_backfill_item_barcodes:013_ledger_relay --sql
+        env:
+          SECRET_KEY: ci-test-secret-key-32-chars-long!!
+          POSTGRES_HOST: localhost
+          POSTGRES_PASSWORD: postgres
+          DATABASE_SSL: "false"
+          ENVIRONMENT: development
+
+  # ── Ledger phone app: the PWA build, synced through a real backend ───────────
+  ledger-pwa:
+    name: Ledger phone app (PWA + cloud relay e2e)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ledger
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: relay_e2e
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ledger/package-lock.json
+
+      - run: npm ci
+
+      - name: Build the phone app
+        run: npm run build:pwa
+
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      # Install, offline reload, every screen at four sizes, and two phones
+      # syncing through the relay into one conflict queue.
+      - name: End-to-end, phone build against the backend
+        run: npm run test:e2e:pwa
+        env:
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: "5432"
+          POSTGRES_DB: relay_e2e
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          BACKEND_PYTHON: python
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ledger-pwa-screenshots
+          path: .playwright-mcp/
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ledger-pwa-playwright-traces
+          path: ledger/test-results/
+          retention-days: 7
 
   # ── Frontend: lint + type-check + build ───────────────────────────────────────
   frontend:
@@ -149,12 +257,12 @@ jobs:
   all-checks:
     name: All checks passed
     runs-on: ubuntu-latest
-    needs: [backend, frontend, ledger]
+    needs: [backend, frontend, ledger, ledger-pwa]
     if: always()
     steps:
       - name: Check results
         run: |
-          if [[ "${{ needs.backend.result }}" == "failure" || "${{ needs.frontend.result }}" == "failure" || "${{ needs.ledger.result }}" == "failure" ]]; then
+          if [[ "${{ needs.backend.result }}" == "failure" || "${{ needs.frontend.result }}" == "failure" || "${{ needs.ledger.result }}" == "failure" || "${{ needs.ledger-pwa.result }}" == "failure" ]]; then
             echo "One or more CI jobs failed"
             exit 1
           fi

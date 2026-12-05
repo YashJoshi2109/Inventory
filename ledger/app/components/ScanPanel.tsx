@@ -5,6 +5,7 @@ import {
 import { Badge, Button, Card, Page, PageHeader, SectionTitle, cn } from "@sear/ui";
 import type { LedgerService } from "../../service/ledgerService.ts";
 import type { ScanOutcome } from "../../service/types.ts";
+import { CameraScanner } from "./CameraScanner.tsx";
 
 /**
  * The scan surface.
@@ -46,11 +47,17 @@ export function ScanPanel({
     { command: string; locationLabel: string; secondsRemaining: number | null } | null>(null);
   const [confirmTo, setConfirmTo] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const historyKey = useRef(0);
+  const modeRef = useRef<Mode>(mode);
+  modeRef.current = mode;
 
   // Keep the wedge target focused. A scanner that types into nothing is a
   // scan silently lost. Only reclaim focus when nothing else has it, so a
   // keyboard user can still Tab to the mode buttons and the confirm picker.
+  // Not on a touch screen: there, focusing the box pops the on-screen keyboard
+  // over the page every second, and a phone scans with its camera instead.
   useEffect(() => {
+    if (window.matchMedia?.("(pointer: coarse)").matches) return;
     const focus = () => inputRef.current?.focus();
     focus();
     const t = setInterval(() => {
@@ -77,13 +84,21 @@ export function ScanPanel({
     const raw = value.trim();
     if (!raw) return;
     setValue("");
+    await logScan(raw);
+  }
+
+  /** One scan, typed, wedged or from the camera: the same path for all three. */
+  async function logScan(raw: string) {
+    const mode = modeRef.current;
     setError(null);
     setPending(raw);
     try {
       const outcome = await service.scan(raw, { mode });
       setLast(outcome);
       setLastRaw(raw);
-      setHistory((h) => [{ seq: seq + 1, raw, ...summarize(outcome) }, ...h].slice(0, 6));
+      historyKey.current += 1;
+      const key = historyKey.current;
+      setHistory((h) => [{ seq: key, raw, ...summarize(outcome) }, ...h].slice(0, 6));
       if (mode !== "auto") setMode("auto");   // one-shot, like the baseline
       onChanged();
     } catch (err) {
@@ -189,6 +204,8 @@ export function ScanPanel({
             <p id="scan-hint" className="text-xs" style={{ color: "var(--text-muted)" }}>
               The box stays focused for a USB scanner. Checkout and return apply to the next item only.
             </p>
+
+            {__LEDGER_PWA__ && <CameraScanner onScan={(v) => void logScan(v)} />}
           </Card>
 
           <ArmedCard standing={standing} armed={armed} />

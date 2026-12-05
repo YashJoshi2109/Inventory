@@ -85,4 +85,13 @@ describe.skipIf(!built)("built bundle offline audit", () => {
   it("registers no service worker that could fetch from the network", () => {
     expect(bundleText()).not.toContain("serviceWorker.register");
   });
+
+  it("carries none of the phone build: no camera decoder, no cloud relay", () => {
+    // `npm run build:pwa` adds them behind __LEDGER_PWA__; here that flag is
+    // false and they must be tree-shaken out, not merely unused.
+    const text = bundleText();
+    expect(text).not.toMatch(/BrowserMultiFormatReader|NotFoundException/);
+    expect(text).not.toContain("/ledger/rows");
+    expect(text).not.toContain("beforeinstallprompt");
+  });
 });

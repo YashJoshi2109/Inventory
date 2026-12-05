@@ -7,6 +7,21 @@ This document records what is **proven by execution**, what is **partially prove
 what is **not yet built**. A test is only marked passing if a command produces that result;
 where we cannot yet know, the entry says so rather than estimating.
 
+**Phone app and cloud relay evidence (plan Phase 4), 2026-12-05** on macOS (Darwin 25.6.0),
+Node 24.12, Python 3.11 for the backend, PostgreSQL 18 locally, branch `feat/mobile-pwa-sync`
+(CI runs the same in `.github/workflows/ci.yml`, jobs `backend` and `ledger-pwa`). See
+[`docs/MOBILE_PWA.md`](docs/MOBILE_PWA.md).
+
+| Command | Result |
+|---|---|
+| `npm test` | 376 passed, 27 files (adds `core/__tests__/cloudSync.test.ts`, `service/__tests__/cloudSync.test.ts`, and the bundle check that the host build carries no phone code) |
+| `python -m pytest tests/test_ledger_relay.py` (in `backend/`) | 19 passed against PostgreSQL |
+| `npm run test:e2e` | 21 passed: the host's offline suite, unchanged |
+| `npm run test:e2e:pwa` | 11 passed: install metadata and icons, airplane-mode reload, install prompt and iOS steps, persistent storage, every screen at four sizes (no sideways scroll, controls at least 44 px, axe clean), and two phones converging through the relay with the place/take queued on both |
+
+Tests 4 and 11 now also hold for phones through the cloud relay, in software. Nothing has run
+on a physical phone.
+
 **Gate 4 evidence, 2026-12-05** on macOS (Darwin 25.6.0), Node 24.12, Python 3.14, branch
 `feat/ledger-gate4` (the same commands run on ubuntu and Windows in the root workflow
 `.github/workflows/ledger.yml`; the pull request's checks are the CI evidence):

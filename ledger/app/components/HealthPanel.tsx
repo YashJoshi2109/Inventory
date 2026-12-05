@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { AlertOctagon, CircleHelp, Database, ShieldCheck, ShieldAlert } from "lucide-react";
 import { Card, Page, PageHeader, SectionTitle, StatCard, TBody, TD, TH, THead, TR, Table } from "@sear/ui";
 import { netGuardState } from "../../bridge/netGuard.ts";
-import type { BootstrapReport, EventRow, StatusView } from "../../service/types.ts";
+import type { BootstrapReport, CloudSyncStatus, EventRow, StatusView } from "../../service/types.ts";
 import type { HostMeta } from "../../service/types.ts";
 import type { StoreMeta } from "../../service/types.ts";
 
@@ -18,13 +18,15 @@ import type { StoreMeta } from "../../service/types.ts";
  * import allowed in a component.
  */
 export function HealthPanel({
-  status, hostMeta, storeMeta, report, degraded,
+  status, hostMeta, storeMeta, report, degraded, phone = null,
 }: {
   status: StatusView | null;
   hostMeta: HostMeta | null;
   storeMeta: StoreMeta | null;
   report: BootstrapReport | null;
   degraded: boolean;
+  /** Set in the installable phone build, which syncs through the cloud. */
+  phone?: { persistence: "persisted" | "best-effort" | "unsupported"; cloud: CloudSyncStatus | null } | null;
 }) {
   const net = netGuardState();
   const offline = net.externalCount === 0;
@@ -59,6 +61,14 @@ export function HealthPanel({
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
             Local requests (to this host): {net.localCount}
           </p>
+          {phone && (
+            <Note tone="warn">
+              This phone build is served by the cloud app, so its cloud sync is same-origin and is
+              not in the count above. It made <strong>{phone.cloud?.requests ?? 0}</strong> request(s)
+              to <span className="font-mono">{phone.cloud?.endpoint}</span> since this page opened,
+              only while online and connected. Scanning and status never wait for them.
+            </Note>
+          )}
           {!offline && (
             <ul className="text-xs font-mono space-y-1">
               {net.records.filter((r) => r.external).map((r, i) => (
@@ -70,7 +80,16 @@ export function HealthPanel({
 
         <Card className="p-4 sm:p-5 space-y-3">
           <SectionTitle>Storage</SectionTitle>
-          {degraded ? (
+          {phone ? (
+            <Note tone={phone.persistence === "persisted" ? "ok" : "warn"}>
+              Phone build: the ledger lives in this browser&apos;s IndexedDB and reaches other devices
+              through the cloud. Persistent storage:{" "}
+              <strong data-testid="persistence">{phone.persistence}</strong>
+              {phone.persistence === "persisted"
+                ? " — the browser will not evict it."
+                : " — the browser may evict it under storage pressure; sync to the cloud often."}
+            </Note>
+          ) : degraded ? (
             <Note tone="warn">
               No local host detected. Running on IndexedDB only — nothing is being
               mirrored to CSV, so a browser data wipe would lose this data.

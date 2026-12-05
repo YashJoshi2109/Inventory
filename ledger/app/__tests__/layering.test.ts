@@ -99,7 +99,13 @@ describe("UI layering", () => {
         spec.endsWith(".tsx") ||
         spec.endsWith(".css") ||
         spec.endsWith("boot.ts") ||
-        spec.endsWith("theme.ts")
+        spec.endsWith("theme.ts") ||
+        // Phone-build platform plumbing, no ledger logic: pwa.ts is the
+        // service worker, install prompt and online flag; camera.ts turns
+        // camera frames into a string (ZXing, loaded on demand) that goes to
+        // LedgerService.scan like a typed scan.
+        spec.endsWith("pwa.ts") ||
+        spec.endsWith("camera.ts")
       );
     const offenders: string[] = [];
     for (const f of files) {

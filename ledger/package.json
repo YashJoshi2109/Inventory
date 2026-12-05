@@ -12,7 +12,9 @@
     "build": "vite build",
     "test:e2e": "playwright test",
     "package": "node scripts/package.mjs",
-    "verify:disk": "node scripts/verify-disk-roundtrip.mjs"
+    "verify:disk": "node scripts/verify-disk-roundtrip.mjs",
+    "build:pwa": "vite build --mode pwa",
+    "test:e2e:pwa": "playwright test -c playwright.pwa.config.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
@@ -34,6 +36,8 @@
   },
   "dependencies": {
     "@sear/ui": "file:../packages/ui",
+    "@zxing/browser": "^0.1.5",
+    "@zxing/library": "^0.21.3",
     "dexie": "^4.4.5",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
