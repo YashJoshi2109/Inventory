@@ -44,9 +44,22 @@ the program. The `items/` and `logs/` subfolders in manual §3 belong to the sha
 folder, not to a local install. One device id per machine, minted on first run into
 `config.ini`.
 
-**Vendored, and never edited: `fixtures/reference-baseline/`.** Jones's own reference
-implementation, kept so `npm run crossvalidate` runs on a fresh checkout. It is archived,
-not maintained: a bug there is recorded, not fixed.
+**Vendored, and never edited: `fixtures/reference-baseline/` and `fixtures/reference-integ/`.**
+Jones's July program, and the status algorithm from the integration branch of
+`raid-ledger-baseline` (commit `7ace810`), kept so `npm run crossvalidate` runs on a fresh
+checkout: the first is driven over HTTP, the second runs every `fixtures/golden/` scenario
+and must agree with `core/status.ts` field by field. Archived, not maintained: a bug there
+is recorded, not fixed.
+
+**The admin PIN never reaches the browser.** `config.ini` holds salted PBKDF2
+(`pbkdf2_sha256$...`, the reference's format; a legacy bare sha256 still verifies and is
+migrated on the next correct PIN). The host checks it (`POST /api/admin/pin`) and keeps the
+attempt count, so a reload cannot reset it; `/api/meta` says only whether one is set.
+
+**Sync decisions are made twice, on purpose, and checked against each other.** `host.py`
+cannot import TypeScript, so `plan_sync` is a twin of `core/sync.ts` `planSync`;
+`fixtures/sync/plan_cases.json` is run against both. Change one, change the other and the
+cases.
 
 **The catalog sheet is the way items arrive.** `core/catalog.ts` reads the Catalog tab of
 `SEAR Lab Item Catalog.xlsx` exported as CSV: the printed `T-` label becomes the item's
@@ -93,15 +106,14 @@ imports one would need the network to render.
 **Known defects, as of 2026-10-16.** Stated here because the standard prefers a status that
 fails honestly over one that reads as finished:
 
-- The program reads only its own two ledger files. Shared-folder sync, and therefore
-  ingestion of the RFID program's `log_*.csv` and the Energy program's `energy_*.csv`, is
-  not built (Gate 3-4). `core/computeStatus` already handles RFID `observation` rows when
-  it is given them, and `ENERGY_COLUMNS` is a schema with no reader behind it.
-- `POST /api/mirror` never reports collisions, though its docstring says it does, and it
-  accepts rows carrying another device's `device_id`.
+- Shared-folder sync is built (Gate 4), so the RFID program's `log_*.csv` reaches status
+  once it is in the folder. The Energy program's `energy_*.csv` is pulled but nothing reads
+  it: `ENERGY_COLUMNS` is still a schema with no reader behind it.
+- Fixed 2026-12-05: `POST /api/mirror` now reports collisions and refuses rows another
+  device wrote (`foreignRefused`).
 - Item ids are `ITM-NNNN`, max+1 per device, the same rule as the baseline. Two devices
   can mint the same id; `buildRegistry` now reports that as an `id-collision` conflict,
-  but nothing resolves it (Gate 4), and unique allocation needs a ruling from Jones
+  and the conflict queue lists it, but nothing resolves it, and unique allocation needs a ruling from Jones
   (`docs/QUESTIONS_FOR_DR_JONES_2026-08.md`, question 5, in the parent repository).
 - The RFID program writes zone names (`Zone A (Battery Storage)`); we expect `LOC-*` codes,
   and `core/normalize.ts` upper-cases them for display. The vocabulary is not yet agreed.
@@ -119,13 +131,14 @@ fails honestly over one that reads as finished:
   is the promise Jones asked for and is covered by a host test. The browser's IndexedDB is
   keyed by origin, so a demo run on the port a real run used shows that run's rows in the
   UI. Observed on 2026-10-16. The fix is a separate database name in demo mode.
-- **An imported row reads as `confirmed`.** The status algorithm treats a paired
-  location-and-item event as confirmed, and that is what an import writes. The sheet is a
+- **An imported row reads as `medium` confidence.** The status algorithm treats a paired
+  location-and-item event as one source with nothing against it, and that is what an import writes. The sheet is a
   human assertion rather than a scan, and `notes = catalog-import` is what discloses it.
-  Whether that should instead be `inferred` is a question for Jones.
+  Whether that should instead be `low` is a question for Jones.
 
 **Verification.** `npm test`, `npm run typecheck`, `python3 -m unittest discover -s host`,
-`npm run crossvalidate`, `npm run build`, `npm test -- bundle`, `npm run test:e2e`. CI runs
+`npm run crossvalidate`, `npm run build`, `npm test -- bundle`, `npm run test:e2e`. CI
+(`.github/workflows/ledger.yml` at the repository root, path-filtered to `ledger/**`) runs
 all of them on Linux and builds and smoke-tests the `.exe` on Windows. There is no single
 `run_all`: a browser program, a Python host and a packaging step do not share one entry
 point, and pretending otherwise would hide which half failed.

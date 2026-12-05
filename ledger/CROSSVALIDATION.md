@@ -86,6 +86,32 @@ correctly.
 | 6 | No `amend` handling | `amend` implemented per spec section 3.4 | The manual requires it; the baseline marks it an extension point. |
 | 7 | No `confirmation` handling | Implemented | Same — required by `TEAM_INSTRUCTIONS_INVENTORY.md` section 3, marked an extension point in the baseline. |
 
+## Second reference: the integration branch's status algorithm (2026-12-05)
+
+The July baseline has no `amend`, no confirmations, no conflict queue and no RFID blend, so
+it cannot check the Gate 4 behaviours. `raid-ledger-baseline`'s `integration/jones-acceptance`
+branch has all of them, in a pure `replay` function. Its `status_algorithm.py` and the
+`ledger.py` it imports are vendored at `fixtures/reference-integ/` (commit `7ace810`), and
+`scripts/crossvalidate-golden.mjs` runs every scenario under `fixtures/golden/` through it
+and through `computeStatus`, comparing `status`, label, location, source, confidence, the
+conflict flag, last event / time / user, the conflict queue, and the unknown scans.
+
+Result: **18 scenarios agree, 0 disagree, 1 skipped with its reason printed.**
+
+| Skipped scenario | Why |
+|---|---|
+| `join-rfid-barcode` | The item master labels the serial `SN-6789`; the SGTIN-96 carries `6789`. Ours compares serial digits and joins the read; the reference wants the exact string and calls it an unknown scan. |
+
+`core/status.ts` was rewritten to port the reference's behaviour (it previously agreed only
+on the three July scenarios): `status` now uses the contract vocabulary (`on-shelf-X`,
+`checked-out-by-N`, `in-zone-Y`, `conflict`, `unknown`), confidence is
+`high | medium | low | disputed`, only opposing outcomes conflict, corrections apply last
+with void-of-void, and confirmations can supply a place or say checkout/return.
+`STATUS_ALGORITHM_VERSION` is now 2.
+
+A finding against the reference, recorded in `fixtures/reference-integ/README.md`: `replay`
+raises `KeyError` when an item's only event is an RFID read below `rfid_min_confidence`.
+
 ## Reproducing
 
 ```bash

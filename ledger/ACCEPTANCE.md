@@ -1,4 +1,4 @@
-# Acceptance Tests — Position as of 2026-09-10
+# Acceptance Tests — Position as of 2026-12-05
 
 The eleven tests are Jones's, from `docs/PROF_DIRECTIVE_2026-07.md` §7 (tests 1–8 apply
 to every team; 9–11 are the Inventory team's additions).
@@ -7,7 +7,20 @@ This document records what is **proven by execution**, what is **partially prove
 what is **not yet built**. A test is only marked passing if a command produces that result;
 where we cannot yet know, the entry says so rather than estimating.
 
-**Evidence re-run on 2026-09-10** on macOS (Darwin 25.6.0), Node 22, Python 3.12, from
+**Gate 4 evidence, 2026-12-05** on macOS (Darwin 25.6.0), Node 24.12, Python 3.14, branch
+`feat/ledger-gate4` (the same commands run on ubuntu and Windows in the root workflow
+`.github/workflows/ledger.yml`; the pull request's checks are the CI evidence):
+
+| Command | Result |
+|---|---|
+| `npm test` | 358 passed, 25 files (includes `service/__tests__/acceptance.test.ts`: tests 4, 5, 7, 11 as three and four instances on one temp folder) |
+| `npm run typecheck` | clean -- and it now covers `service`, `store`, `bridge`, `node` and `app`; before this it checked only `core` and `scripts` |
+| `python3 -m unittest test_host` (in `host/`) | 62 run, 61 passed, 1 skipped (Windows-only socket test) |
+| `npm run crossvalidate` | July baseline: 3/3 items in full-field agreement. Golden scenarios vs the integration branch's `replay`: 18 agree, 0 disagree, 1 skipped with a documented reason |
+| `npm run test:e2e` | 12 passed, every external request aborted (includes `e2e/sync.spec.ts`: three real hosts, three browsers, one shared folder) |
+| `core/__tests__/perf.test.ts` | 100,000 events over 5,000 items in **327 ms** (budget 5 s) |
+
+**Earlier evidence, 2026-09-10** on macOS (Darwin 25.6.0), Node 22, Python 3.12, from
 commit `b7191a9`:
 
 | Command | Result |
@@ -37,30 +50,36 @@ commit `b7191a9`:
 
 | # | Test | Position | Evidence, or what is missing |
 |---|---|---|---|
-| 1 | **Zip test** — email the zip to a fresh laptop, unzip, double-click, works in under 5 min | **Unverified on Windows** | The macOS equivalent passes (unzip, launch, CSV mirror, byte-identical round-trip). PyInstaller cannot cross-compile, so the `.exe` must be built on Windows. The CI job that does it (`windows-exe` in `.github/workflows/ledger.yml`) is written but **has never run — the branch is not pushed**. No Windows machine has been touched. |
+| 1 | **Zip test** — email the zip to a fresh laptop, unzip, double-click, works in under 5 min | **Unverified on Windows** | The macOS equivalent passes (unzip, launch, CSV mirror, byte-identical round-trip). PyInstaller cannot cross-compile, so the `.exe` must be built on Windows. The CI job that does it (`windows-exe`) now lives in the repository-root `.github/workflows/ledger.yml`; the copy under `ledger/.github/` was never read by GitHub and has been removed. No Windows machine has been touched. |
 | 2 | **Cable test** — no internet: scanning, ledger writes, status, dashboard all work | **Proven at the protocol level; not witnessed on disconnected hardware** | `e2e/offline.spec.ts` aborts every request that is not to the local host and runs the whole workflow anyway. `app/__tests__/bundle.test.ts` audits the built bundle for external URLs. The UI counts escaped requests at runtime and shows the number. What has not happened is a human pulling the cable on a real laptop. |
 | 3 | **Real-input test** — a physical barcode scan and a physical RFID read each produce a correctly attributed row, witnessed live | **Software path proven; hardware not used** | The wedge path is implemented (a USB scanner types into a focused box) and exercised e2e by typing, which is the same input path. But no physical scanner and no RFID reader have been used. Needs hardware and a witness. |
-| 4 | **Two-laptop sync test** — two offline instances sync via a shared folder, converge, and a near-simultaneous place/take lands in the conflict queue | **Not met — Gate 4** | Shared-folder sync is not implemented. The *detection* half is proven: `fixtures/golden/conflict-two-laptops/` drives two devices' logs through `computeStatus` and expects `status=conflict`. The conflict queue and the merge itself are not built. |
-| 5 | **Bootstrap test** — a new install pulls the latest reconciled checkpoint and reaches correct status without full history | **Not met — Gate 4** | Reconciled checkpoints do not exist yet. What does work, and is e2e-proven, is local bootstrap: close the program, reopen it, and the data is read back from CSV with nothing duplicated (`offline.spec.ts`, two consecutive relaunches). |
+| 4 | **Two-laptop sync test** — two offline instances sync via a shared folder, converge, and a near-simultaneous place/take lands in the conflict queue | **Met in software; not witnessed on two laptops and OneDrive** | Sync folder built: own-file-only push with a no-shrink guard, atomic replace, manifest rows with `last_seq`, exact device-id matching, pull as a union deduped by `event_id`, an unplugged folder reported rather than raised, and a "last synced" time that survives it. The decisions are pure (`core/sync.ts` `planSync`), carried out by `host.py` and by `node/folderSync.ts`; `fixtures/sync/plan_cases.json` holds both planners to the same answers. Proven by `service/__tests__/acceptance.test.ts` (two instances, node:fs) and `e2e/sync.spec.ts` (two real hosts, two browsers): both converge, both show `conflict`, both queues hold the pair. Not yet done on two physical laptops through OneDrive. |
+| 5 | **Bootstrap test** — a new install pulls the latest reconciled checkpoint and reaches correct status without full history | **Met in software** | An admin publishes `reconciled/items_master_*`, `event_log_*`, `status_*` with the PIN (refused while any `event_id` carries two payloads). A fresh install pulls the newest checkpoint plus the per-device files newer than it. In both the vitest and the e2e run a laptop's files are deleted from the folder after the checkpoint, and a brand-new install and a stale one both reach the publishing instance's status exactly. |
 | 6 | **Honesty test** — disconnect all sources; the UI explicitly says "no data / simulated"; no fabricated numbers | **Met, by construction** | There is no seeded or simulated data anywhere in the program to disclose. The health panel reports the unflattering numbers: unknown scans, conflicts, non-contract event types, id collisions, and the count of network requests that escaped. With no host it says so in plain words and warns that nothing is being mirrored to CSV. |
-| 7 | **Correction test** — admin voids an event with the PIN; status updates everywhere after sync; the original row is untouched | **Half met** | `void` and `amend` are implemented and tested (`core/corrections.ts`, `core/__tests__/corrections.test.ts`, golden fixture `correction-void`). Corrections are appended, never edits. Missing: the admin PIN gate, and the "after sync" half, which needs Gate 4. |
+| 7 | **Correction test** — admin voids an event with the PIN; status updates everywhere after sync; the original row is untouched | **Met in software** | `voidEvent` / `amendEvent` need the PIN (salted PBKDF2, constant-time compare, five free attempts then 30 s waits, checked by the host so a reload cannot reset the count). Void-of-void and voiding an amend restore what was undone. The e2e run voids a placement on A, syncs, and B shows it gone; A's CSV still holds the original row byte for byte, plus the correction row. |
 | 8 | **Secrets test** — no credentials in any zip, repo, or ledger; `gitleaks` scan clean | **Scanned clean; not with `gitleaks`** | A pattern scan (AWS, GCP, GitHub, Slack, Stripe, OpenAI, Anthropic, JWT, private-key blocks, database URLs carrying a password, and generic secret assignments) was run on 2026-09-10 over this tree and over every blob in its history: zero hits. The scanner was first shown to fire on known positives, so the clean result means something. `.env*` is gitignored and verified with `git check-ignore -v`, runtime `data/` and `config.ini` are ignored, and `scripts/package.mjs` fails the build if development clutter reaches the distributable. `gitleaks` itself is still not installed, so the test as written is not yet the one that ran. |
 | 9 | **Wedge test** — a real USB scanner scans a shelf label then an item; status shows the item on that shelf within 1 s, attributed to the user | **Software path proven; hardware not used** | The arming window, the paired place, and the attribution are covered by `e2e/offline.spec.ts` and `fixtures/golden/wedge-place/`. Status recomputes in well under a second at lab scale (497 ms for 100k events). No physical scanner has been connected. |
 | 10 | **Join test** — an item with both a GTIN and an EPC shows one unified history | **Proven against fixtures; not against real reader output** | `fixtures/golden/join-rfid-barcode/` merges an Inventory log and a reader log for the same item and expects one identity. SGTIN-96 → GTIN + serial decode is implemented and tested (`core/epc.ts`). We have not yet received a real ledger file from the RFID team to merge. |
-| 11 | **Conflict test** — near-simultaneous place/take on two laptops, admin resolves with the PIN, both converge | **Not met — Gate 4** | Detection is implemented (`ambiguity-window`, `rfid-disputed`, `id-collision`) and surfaced in the health panel. Resolution, the PIN, and convergence-after-sync are the Gate 4 scope. |
+| 11 | **Conflict test** — near-simultaneous place/take on two laptops, admin resolves with the PIN, both converge | **Met in software; not witnessed on two laptops** | The conflict queue is computed (never stored); resolution names the event to keep and voids the rest with ordinary correction rows, so it syncs like any scan. Wrong PIN refused, right PIN resolves, both instances converge with an empty queue: `acceptance.test.ts` and `e2e/sync.spec.ts`. Only opposing outcomes conflict (two stations placing on the same shelf agree), as in the reference. An `id-collision` entry (one item_id minted twice) is queued but cannot be resolved yet -- see below. |
 
 ---
 
 ## Summary
 
 - **Met:** 6 (honesty).
-- **Met in software, waiting on hardware or a witness:** 1, 2, 3, 9 — nothing further to build for 2, 3 and 9; test 1 needs a Windows build to exist first.
-- **Half met:** 7, 10.
-- **Blocked on Gate 4 (merge preview, conflict queue, admin PIN, checkpoints):** 4, 5, 11.
-- **Scanned, but not by the named tool:** 8. A pattern scan over the tree and the whole
-  history is clean and was probe-tested; installing `gitleaks` and re-running it is a
-  five-minute job that would close the wording of the test.
+- **Met in software, waiting on hardware or a witness:** 1, 2, 3, 4, 9, 11 — 4 and 11 need two
+  physical laptops and a real OneDrive folder; test 1 needs the Windows build the CI job makes.
+- **Met in software:** 5, 7.
+- **Half met:** 10 (no real RFID team ledger yet).
+- **Scanned, but not by the named tool:** 8.
 
-The single highest-value next action is to **push the branch**, because that runs the
-Windows job and produces a real `.exe` artifact — which is the precondition for test 1 and
-therefore for tests 2, 3 and 9 being witnessed on the machine the lab will actually use.
+### Still open after Gate 4
+
+- An `id-collision` queue entry (one `item_id` added on two devices) has no resolution
+  action: item rows have no void, and the fix (unique allocation, or an admin `revise` that
+  renames) needs Jones's ruling (`docs/QUESTIONS_FOR_DR_JONES_2026-08.md`, question 5).
+- The checkpoint file names carry seconds (`YYYYMMDD_HHMMSS`) where the manual writes
+  `YYYYMMDD_HHMM`, so two publishes in one minute cannot collide. They still sort by time.
+- The sync folder is chosen by typing its path; the browser cannot open a folder picker for
+  the host. The Electron shell (plan Phase 3) can.
+- No witness has seen any of this on two laptops and OneDrive.
