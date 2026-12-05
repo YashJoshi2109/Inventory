@@ -8,6 +8,7 @@ import hashlib
 import inspect
 import json
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -77,7 +78,7 @@ class TestLedgerFiles(unittest.TestCase):
 
     def test_empty_payload_is_a_no_op(self):
         out = H.append_rows(self.events, H.EVENT_COLUMNS, "")
-        self.assertEqual(out, {"written": 0, "duplicates": 0, "collisions": []})
+        self.assertEqual(out, {"written": 0, "duplicates": 0, "collisions": [], "foreign": 0})
 
     def test_drops_columns_it_was_not_asked_for(self):
         payload = ("event_id,device_id,event_type,convenience_column\n"
@@ -277,14 +278,16 @@ class TestHttpApi(unittest.TestCase):
         self.assertEqual(led["events"].strip(), ",".join(H.EVENT_COLUMNS))
 
     def test_mirror_then_read_back(self):
+        d = self.host.device_id
         out = self.post("/api/mirror", {
-            "events": "event_id,device_id,event_type,value\nINV01-000001,INV01,gtin,00614141123452\n",
+            "events": f"event_id,device_id,event_type,value\n{d}-000001,{d},gtin,00614141123452\n",
         })
         self.assertEqual(out["eventsWritten"], 1)
         self.assertIn("00614141123452", self.get("/api/ledgers")["events"])
 
     def test_mirror_is_idempotent_over_http(self):
-        payload = {"events": "event_id,device_id,event_type\nINV01-000001,INV01,gtin\n"}
+        d = self.host.device_id
+        payload = {"events": f"event_id,device_id,event_type\n{d}-000001,{d},gtin\n"}
         self.post("/api/mirror", payload)
         second = self.post("/api/mirror", payload)
         self.assertEqual(second["eventsWritten"], 0)
@@ -394,7 +397,8 @@ class TestAdminPin(unittest.TestCase):
     """
     Manual section 4: a PIN gates corrections, and it "protects against
     accidents, not attackers with file access" -- which is the right trade for
-    this lab. The hash lives in config.ini; the browser compares against it.
+    this lab. The salted hash lives in config.ini and only the host compares
+    against it; the browser is told whether a PIN is set, never the hash.
     """
 
     def setUp(self):
@@ -404,14 +408,333 @@ class TestAdminPin(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+
     def test_first_run_configures_no_pin_rather_than_a_default_one(self):
         host = H.Host(self.root)
-        self.assertEqual(host.meta()["adminPinSha256"], "")
+        self.assertFalse(host.meta()["adminPinSet"])
+        self.assertEqual(host.check_pin("0000")["reason"], "unset")
 
-    def test_meta_publishes_the_hash_when_one_is_set(self):
-        host = H.Host(self.root)               # writes a first config
-        digest = hashlib.sha256(b"2468").hexdigest()
-        host.config.set("app", "admin_pin_sha256", digest)
-        with open(host.config_path, "w", encoding="utf-8") as f:
-            host.config.write(f)
-        self.assertEqual(H.Host(self.root).meta()["adminPinSha256"], digest)
+    def test_meta_never_publishes_the_hash(self):
+        H.set_admin_pin(self.root / "config.ini", "2468")
+        meta = H.Host(self.root).meta()
+        self.assertTrue(meta["adminPinSet"])
+        self.assertNotIn("adminPinSha256", meta)
+        self.assertNotIn("pbkdf2", json.dumps(meta))
+
+    def test_the_stored_pin_is_salted_pbkdf2(self):
+        stored = H.set_admin_pin(self.root / "config.ini", "2468")
+        self.assertRegex(stored, r"^pbkdf2_sha256\$600000\$[0-9a-f]{32}\$[0-9a-f]{64}$")
+        self.assertNotEqual(stored, H.hash_pin("2468"), "two hashes of one PIN must differ by salt")
+        self.assertTrue(H.verify_pin("2468", stored))
+        self.assertFalse(H.verify_pin("2469", stored))
+
+    def test_agrees_with_the_vectors_core_pin_ts_verifies(self):
+        vectors = json.loads((Path(H.__file__).resolve().parent.parent / "fixtures" / "sync"
+                              / "pin_vectors.json").read_text(encoding="utf-8"))["vectors"]
+        for v in vectors:
+            with self.subTest(stored=v["stored"][:24]):
+                self.assertEqual(H.verify_pin(v["pin"], v["stored"]), v["ok"])
+
+    def test_a_legacy_sha256_pin_still_works_and_is_migrated(self):
+        host = H.Host(self.root)
+        host.config.set("app", "admin_pin_sha256", hashlib.sha256(b"2468").hexdigest())
+        self.assertTrue(host.check_pin("2468")["ok"])
+        self.assertTrue(host.admin_pin_hash().startswith("pbkdf2_sha256$"))
+        self.assertTrue(H.Host(self.root).check_pin("2468")["ok"], "migration was not saved")
+
+    def test_wrong_pins_are_rate_limited_and_a_right_one_resets(self):
+        clock = [1000.0]
+        gate = H.PinGate(clock=lambda: clock[0])
+        stored = H.hash_pin("2468", iterations=1000)
+        for _ in range(H.PIN_FREE_FAILS):
+            self.assertEqual(gate.check("0000", stored)["reason"], "wrong")
+        locked = gate.check("2468", stored)
+        self.assertEqual(locked["reason"], "locked", "the right PIN got through a lockout")
+        self.assertEqual(locked["retryAfterS"], H.PIN_LOCK_SECONDS)
+        clock[0] += H.PIN_LOCK_SECONDS
+        self.assertTrue(gate.check("2468", stored)["ok"])
+        self.assertEqual(gate.check("0000", stored)["reason"], "wrong")   # count reset
+
+
+class TestSyncPlan(unittest.TestCase):
+    """plan_sync must decide exactly what core/sync.ts planSync decides."""
+
+    def test_shared_cases(self):
+        cases = json.loads((Path(H.__file__).resolve().parent.parent / "fixtures" / "sync"
+                            / "plan_cases.json").read_text(encoding="utf-8"))["cases"]
+        self.assertGreaterEqual(len(cases), 8)
+        for c in cases:
+            with self.subTest(c["name"]):
+                p = H.plan_sync(c["inventory"])
+                self.assertEqual({
+                    "push": [f["target"] for f in p["push"]],
+                    "pushRefused": [f["file"] for f in p["pushRefused"]],
+                    "pull": [f["from"] for f in p["pull"]],
+                    "rejected": [f["file"] for f in p["rejected"]],
+                    "skipped": [f["file"] for f in p["skipped"]],
+                }, c["expect"])
+
+
+def write_log(path, device, n, start=1):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(H.EVENT_COLUMNS)
+        for i in range(start, start + n):
+            w.writerow([f"{device}-{i:06d}", device, str(i), "u", "2026-07-05T10:00:00Z",
+                        "gtin", "00614141123452"] + [""] * 10)
+
+
+def read_rows(path):
+    with open(path, newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+class TestSyncFolder(unittest.TestCase):
+    """The file side of manual section 3, against a temp folder. Behaviours
+    from the reference's tests/test_sync.py."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.sf = self.root / "shared"
+        (self.sf / "logs").mkdir(parents=True)
+        self.synced = self.root / "synced"
+        self.local = self.root / "local" / "log_ME.csv"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def push(self, device="ME", sub="logs/log_ME.csv"):
+        return H.sync_now(str(self.sf), device, {sub: self.local}, self.synced)
+
+    def test_every_upload_appends_a_manifest_row_with_last_seq(self):
+        write_log(self.local, "ME", 3)
+        self.push()
+        write_log(self.local, "ME", 5)
+        self.push()
+        with open(self.sf / "manifest.csv", newline="", encoding="utf-8") as f:
+            self.assertEqual(next(csv.reader(f)), H.MANIFEST_COLUMNS)
+        rows = read_rows(self.sf / "manifest.csv")
+        self.assertEqual([(r["device_id"], r["file"], r["row_count"], r["last_seq"]) for r in rows],
+                         [("ME", "logs/log_ME.csv", "3", "3"), ("ME", "logs/log_ME.csv", "5", "5")])
+        self.assertTrue(rows[-1]["uploaded_at_utc"].endswith("Z"))
+        self.assertEqual(rows[-1]["program_version"], H.PROGRAM_VERSION)
+
+    def test_an_old_five_column_manifest_stays_aligned(self):
+        (self.sf / "manifest.csv").write_text(
+            "device_id,file,row_count,uploaded_at_utc,program_version\n", encoding="utf-8")
+        write_log(self.local, "ME", 2)
+        self.push()
+        rows = read_rows(self.sf / "manifest.csv")
+        self.assertNotIn(None, rows[0])
+        self.assertEqual(rows[0]["program_version"], H.PROGRAM_VERSION)
+
+    def test_a_shorter_local_file_never_overwrites_the_shared_copy(self):
+        write_log(self.local, "ME", 5)
+        self.push()
+        write_log(self.local, "ME", 2)
+        out = self.push()
+        self.assertEqual(H.data_row_count(self.sf / "logs" / "log_ME.csv"), 5)
+        self.assertEqual(out["pushRefused"][0]["file"], "logs/log_ME.csv")
+        self.assertNotIn("logs/log_ME.csv", out["pushed"])
+
+    def test_a_device_never_overwrites_a_peers_file(self):
+        write_log(self.sf / "logs" / "log_PEER.csv", "PEER", 4)
+        write_log(self.local, "ME", 9)
+        out = self.push(sub="logs/log_PEER.csv")
+        self.assertEqual(read_rows(self.sf / "logs" / "log_PEER.csv")[0]["device_id"], "PEER")
+        self.assertEqual(out["pushed"], [])
+
+    def test_a_push_leaves_no_partial_file_behind(self):
+        write_log(self.local, "ME", 3)
+        self.push()
+        self.assertEqual(sorted(p.name for p in (self.sf / "logs").iterdir()), ["log_ME.csv"])
+
+    def test_a_peer_whose_id_contains_ours_is_pulled_and_ours_is_not(self):
+        write_log(self.sf / "logs" / "log_INV011.csv", "INV011", 3)
+        write_log(self.sf / "logs" / "log_INV01.csv", "INV01", 3)
+        H.sync_now(str(self.sf), "INV01", {}, self.synced)
+        self.assertEqual(sorted(p.name for p in self.synced.iterdir()), ["log_INV011.csv"])
+
+    def test_a_shrunk_incoming_file_is_not_pulled_over_good_rows(self):
+        write_log(self.sf / "logs" / "log_PEER.csv", "PEER", 6)
+        H.sync_now(str(self.sf), "ME", {}, self.synced)
+        write_log(self.sf / "logs" / "log_PEER.csv", "PEER", 2)
+        out = H.sync_now(str(self.sf), "ME", {}, self.synced)
+        self.assertEqual(H.data_row_count(self.synced / "log_PEER.csv"), 6)
+        self.assertEqual(out["rejected"][0]["file"], "log_PEER.csv")
+        self.assertIn("FEWER rows", out["warning"])
+
+    def test_a_missing_folder_is_reported_not_raised(self):
+        out = H.sync_now(str(self.root / "unplugged"), "ME", {}, self.synced)
+        self.assertFalse(out["ok"])
+        self.assertIn("not reachable", out["error"])
+
+    def test_a_folder_that_fails_mid_sync_is_reported_not_raised(self):
+        write_log(self.local, "ME", 3)
+        from unittest import mock
+        with mock.patch.object(H.shutil, "copy2", side_effect=OSError(21, "device not ready")):
+            out = self.push()
+        self.assertFalse(out["ok"])
+        self.assertIn("device not ready", out["error"])
+
+    def _checkpoint(self, kind, stamp, ids):
+        d = self.sf / "reconciled"
+        d.mkdir(exist_ok=True)
+        with open(d / f"{kind}_{stamp}.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["event_id"])
+            for i in ids:
+                w.writerow([i])
+
+    def held(self, kind):
+        return H.checkpoint_names(self.synced / "reconciled", kind)
+
+    def test_the_latest_checkpoint_is_pulled(self):
+        self._checkpoint("event_log", "20260701_000000", ["A-1"])
+        self._checkpoint("event_log", "20260702_000000", ["A-1", "A-2"])
+        self._checkpoint("items_master", "20260702_000000", ["A-I-1"])
+        H.pull_checkpoint(self.sf, self.synced)
+        self.assertEqual(self.held("event_log"), ["event_log_20260702_000000.csv"])
+        self.assertEqual(self.held("items_master"), ["items_master_20260702_000000.csv"])
+
+    def test_an_older_checkpoint_is_kept_unless_the_newer_one_contains_it(self):
+        self._checkpoint("event_log", "20260701_000000", ["A-1", "B-1"])
+        H.pull_checkpoint(self.sf, self.synced)
+        self._checkpoint("event_log", "20260702_000000", ["A-1", "A-2"])
+        H.pull_checkpoint(self.sf, self.synced)
+        self.assertEqual(len(self.held("event_log")), 2)
+        self._checkpoint("event_log", "20260703_000000", ["A-1", "A-2", "B-1"])
+        H.pull_checkpoint(self.sf, self.synced)
+        self.assertEqual(self.held("event_log"), ["event_log_20260703_000000.csv"])
+
+    def test_publishing_writes_three_files_once_and_never_over_one(self):
+        files = {"items_master": ",".join(H.ITEM_COLUMNS) + "\r\n",
+                 "event_log": ",".join(H.EVENT_COLUMNS) + "\r\n",
+                 "status": "item_id,status\r\nITM-1,unknown\r\n"}
+        out = H.publish_checkpoint(str(self.sf), files, stamp="20261205_100000")
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(sorted(p.name for p in (self.sf / "reconciled").iterdir()),
+                         ["event_log_20261205_100000.csv", "items_master_20261205_100000.csv",
+                          "status_20261205_100000.csv"])
+        again = H.publish_checkpoint(str(self.sf), files, stamp="20261205_100000")
+        self.assertFalse(again["ok"])
+        self.assertIn("already exists", again["error"])
+
+    def test_publishing_refuses_a_file_without_the_contract_header(self):
+        out = H.publish_checkpoint(str(self.sf), {"items_master": "a,b\r\n",
+                                                   "event_log": ",".join(H.EVENT_COLUMNS),
+                                                   "status": "x\r\n"}, stamp="20261205_100001")
+        self.assertFalse(out["ok"])
+
+
+class TestSyncHttp(unittest.TestCase):
+    """The browser's view of sync: two hosts sharing one folder."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.sf = base / "shared"
+        self.sf.mkdir()
+        self.servers = []
+        self.a = self.start(base / "a")
+        self.b = self.start(base / "b")
+
+    def start(self, root):
+        root.mkdir()
+        H.set_admin_pin(root / "config.ini", "2468")
+        host = H.Host(root)
+        host.set_sync_folder(str(self.sf))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), H.make_handler(host))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.servers.append(server)
+        host.url = f"http://127.0.0.1:{server.server_address[1]}"
+        return host
+
+    def tearDown(self):
+        for s in self.servers:
+            s.shutdown()
+            s.server_close()
+        self.tmp.cleanup()
+
+    def call(self, host, method, path, payload=None):
+        req = urllib.request.Request(host.url + path, method=method,
+                                     data=json.dumps(payload).encode() if payload is not None else None,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def mirror(self, host, n):
+        d = host.device_id
+        lines = [",".join(H.EVENT_COLUMNS)] + [
+            f"{d}-{i:06d},{d},{i},u,2026-07-05T10:00:0{i}Z,gtin,00614141123452" + "," * 10
+            for i in range(1, n + 1)]
+        return self.call(host, "POST", "/api/mirror", {"events": "\n".join(lines) + "\n"})[1]
+
+    def test_mirror_refuses_another_devices_rows(self):
+        out = self.call(self.a, "POST", "/api/mirror", {
+            "events": f"event_id,device_id,event_type\n{self.b.device_id}-000001,{self.b.device_id},gtin\n"})[1]
+        self.assertEqual((out["eventsWritten"], out["foreignRefused"]), (0, 1))
+
+    def test_mirror_reports_a_collision_instead_of_ignoring_it(self):
+        d = self.a.device_id
+        self.call(self.a, "POST", "/api/mirror", {"events": f"event_id,device_id,value\n{d}-000001,{d},X\n"})
+        out = self.call(self.a, "POST", "/api/mirror", {"events": f"event_id,device_id,value\n{d}-000001,{d},Y\n"})[1]
+        self.assertEqual(out["collisions"], [f"{d}-000001"])
+
+    def test_two_hosts_exchange_files_and_report_last_synced(self):
+        self.mirror(self.a, 2)
+        self.mirror(self.b, 3)
+        self.assertIsNone(self.call(self.a, "GET", "/api/sync")[1]["lastSyncedUtc"])
+        for h in (self.a, self.b, self.a):
+            code, out = self.call(h, "POST", "/api/sync", {})
+            self.assertEqual(code, 200)
+            self.assertTrue(out["ok"], out)
+        led = self.call(self.a, "GET", "/api/ledgers")[1]
+        self.assertEqual([f["name"] for f in led["synced"]],
+                         [f"items_{self.b.device_id}.csv", f"log_{self.b.device_id}.csv"])
+        self.assertEqual(self.call(self.a, "GET", "/api/meta")[1]["lastSyncedUtc"], out["at"])
+        manifest = read_rows(self.sf / "manifest.csv")
+        self.assertIn((self.b.device_id, f"logs/log_{self.b.device_id}.csv", "3", "3"),
+                      [(r["device_id"], r["file"], r["row_count"], r["last_seq"]) for r in manifest])
+
+    def test_a_vanished_folder_keeps_last_synced_and_says_so(self):
+        self.call(self.a, "POST", "/api/sync", {})
+        at = self.call(self.a, "GET", "/api/sync")[1]["lastSyncedUtc"]
+        shutil.rmtree(self.sf)
+        code, out = self.call(self.a, "POST", "/api/sync", {})
+        self.assertEqual(code, 200)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["lastSyncedUtc"], at)
+        self.assertFalse(self.call(self.a, "GET", "/api/sync")[1]["reachable"])
+
+    def test_the_pin_endpoint_checks_and_locks(self):
+        self.assertEqual(self.call(self.a, "POST", "/api/admin/pin", {"pin": "2468"})[0], 200)
+        for _ in range(H.PIN_FREE_FAILS):
+            self.assertEqual(self.call(self.a, "POST", "/api/admin/pin", {"pin": "0000"})[0], 403)
+        code, out = self.call(self.a, "POST", "/api/admin/pin", {"pin": "2468"})
+        self.assertEqual((code, out["reason"]), (429, "locked"))
+
+    def test_a_checkpoint_needs_the_pin(self):
+        body = {"items": ",".join(H.ITEM_COLUMNS) + "\r\n", "events": ",".join(H.EVENT_COLUMNS) + "\r\n",
+                "status": "item_id\r\n"}
+        self.assertEqual(self.call(self.a, "POST", "/api/admin/checkpoint", dict(body, pin="0000"))[0], 403)
+        self.assertFalse((self.sf / "reconciled").exists())
+        code, out = self.call(self.a, "POST", "/api/admin/checkpoint", dict(body, pin="2468"))
+        self.assertEqual(code, 200, out)
+        self.call(self.b, "POST", "/api/sync", {})
+        led = self.call(self.b, "GET", "/api/ledgers")[1]
+        self.assertEqual(sorted(f["name"].split("_2")[0] for f in led["checkpoints"]),
+                         ["event_log", "items_master"])
+
+    def test_the_sync_folder_can_be_chosen(self):
+        other = Path(self.tmp.name) / "elsewhere"
+        other.mkdir()
+        out = self.call(self.a, "POST", "/api/sync/folder", {"path": str(other)})[1]
+        self.assertEqual((out["syncFolder"], out["reachable"]), (str(other), True))
+        self.assertEqual(H.Host(self.a.root).sync_folder(), str(other))

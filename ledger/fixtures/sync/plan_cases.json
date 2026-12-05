@@ -1,0 +1,79 @@
+{
+  "description": "Sync-folder planning cases shared by core/sync.ts (core/__tests__/sync.test.ts) and host.py (host/test_host.py). Both planners must produce exactly `expect` from `inventory`. Behaviours from the reference's tests/test_sync.py.",
+  "cases": [
+    {
+      "name": "first push of both own files",
+      "inventory": {
+        "deviceId": "INV01",
+        "local": [{ "target": "items/items_INV01.csv", "rows": 2, "lastSeq": 2 },
+                  { "target": "logs/log_INV01.csv", "rows": 3, "lastSeq": 3 }],
+        "published": {}, "remote": [], "held": {}
+      },
+      "expect": { "push": ["items/items_INV01.csv", "logs/log_INV01.csv"], "pushRefused": [], "pull": [], "rejected": [], "skipped": [] }
+    },
+    {
+      "name": "a shorter local file never overwrites the shared copy",
+      "inventory": {
+        "deviceId": "ME",
+        "local": [{ "target": "logs/log_ME.csv", "rows": 2, "lastSeq": 2 }],
+        "published": { "logs/log_ME.csv": 5 }, "remote": [], "held": {}
+      },
+      "expect": { "push": [], "pushRefused": ["logs/log_ME.csv"], "pull": [], "rejected": [], "skipped": [] }
+    },
+    {
+      "name": "a longer local file is pushed",
+      "inventory": {
+        "deviceId": "ME",
+        "local": [{ "target": "logs/log_ME.csv", "rows": 5, "lastSeq": 5 }],
+        "published": { "logs/log_ME.csv": 2 }, "remote": [], "held": {}
+      },
+      "expect": { "push": ["logs/log_ME.csv"], "pushRefused": [], "pull": [], "rejected": [], "skipped": [] }
+    },
+    {
+      "name": "a device never overwrites a peer's file",
+      "inventory": {
+        "deviceId": "ME",
+        "local": [{ "target": "logs/log_PEER.csv", "rows": 9, "lastSeq": 9 }],
+        "published": { "logs/log_PEER.csv": 4 }, "remote": [], "held": {}
+      },
+      "expect": { "push": [], "pushRefused": ["logs/log_PEER.csv"], "pull": [], "rejected": [], "skipped": [] }
+    },
+    {
+      "name": "a peer whose id contains ours is still pulled, our own is not",
+      "inventory": {
+        "deviceId": "INV01", "local": [], "published": {},
+        "remote": [{ "path": "logs/log_INV011.csv", "rows": 3 }, { "path": "logs/log_INV01.csv", "rows": 3 }],
+        "held": {}
+      },
+      "expect": { "push": [], "pushRefused": [], "pull": ["logs/log_INV011.csv"], "rejected": [], "skipped": [] }
+    },
+    {
+      "name": "an incoming file with fewer rows than the copy held is rejected",
+      "inventory": {
+        "deviceId": "INV01", "local": [], "published": {},
+        "remote": [{ "path": "logs/log_INV02.csv", "rows": 2 }, { "path": "items/items_INV02.csv", "rows": 4 }],
+        "held": { "log_INV02.csv": 6, "items_INV02.csv": 4 }
+      },
+      "expect": { "push": [], "pushRefused": [], "pull": ["items/items_INV02.csv"], "rejected": ["log_INV02.csv"], "skipped": [] }
+    },
+    {
+      "name": "items, logs and energy files are pulled; anything else is not",
+      "inventory": {
+        "deviceId": "INV01", "local": [], "published": {},
+        "remote": [{ "path": "logs/energy_NRG01.csv", "rows": 1 }, { "path": "logs/log_RDR01.csv", "rows": 1 },
+                   { "path": "items/items_INV02.csv", "rows": 1 }, { "path": "logs/notes.txt", "rows": 1 },
+                   { "path": "logs/log_RDR01.csv.tmp", "rows": 1 }],
+        "held": {}
+      },
+      "expect": { "push": [], "pushRefused": [], "pull": ["items/items_INV02.csv", "logs/energy_NRG01.csv", "logs/log_RDR01.csv"], "rejected": [], "skipped": [] }
+    },
+    {
+      "name": "a sandbox's file is never pulled into a real install",
+      "inventory": {
+        "deviceId": "INV01", "local": [], "published": {},
+        "remote": [{ "path": "logs/log_SBX-INV9.csv", "rows": 1 }], "held": {}
+      },
+      "expect": { "push": [], "pushRefused": [], "pull": [], "rejected": [], "skipped": ["logs/log_SBX-INV9.csv"] }
+    }
+  ]
+}

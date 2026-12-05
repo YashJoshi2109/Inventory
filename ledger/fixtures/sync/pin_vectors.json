@@ -1,0 +1,45 @@
+{
+ "description": "Admin PIN hashes written by Python hashlib (host.py and the reference) that core/pin.ts must verify identically.",
+ "vectors": [
+  {
+   "pin": "123456",
+   "stored": "pbkdf2_sha256$1000$000102030405060708090a0b0c0d0e0f$6e3849111be8d3070634220666e93c55dbfd75e923f34d35716805464c0a7eaf",
+   "ok": true
+  },
+  {
+   "pin": "654321",
+   "stored": "pbkdf2_sha256$1000$000102030405060708090a0b0c0d0e0f$6e3849111be8d3070634220666e93c55dbfd75e923f34d35716805464c0a7eaf",
+   "ok": false
+  },
+  {
+   "pin": "000000",
+   "stored": "pbkdf2_sha256$600000$a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1$0085c35c6af7fb41984d74d52652a57f01212fead2c7483a397b9998ffe1139e",
+   "ok": true
+  },
+  {
+   "pin": "testpin",
+   "stored": "2d876ad87207e8a995194bd4d6ca036786fcfc65538f07270c9098848e6099bf",
+   "ok": true
+  },
+  {
+   "pin": "testpin2",
+   "stored": "2d876ad87207e8a995194bd4d6ca036786fcfc65538f07270c9098848e6099bf",
+   "ok": false
+  },
+  {
+   "pin": "123456",
+   "stored": "",
+   "ok": false
+  },
+  {
+   "pin": "123456",
+   "stored": "pbkdf2_sha256$0$00$0000000000000000000000000000000000000000000000000000000000000000",
+   "ok": false
+  },
+  {
+   "pin": "123456",
+   "stored": "md5$1$00$0000000000000000000000000000000000000000000000000000000000000000",
+   "ok": false
+  }
+ ]
+}
