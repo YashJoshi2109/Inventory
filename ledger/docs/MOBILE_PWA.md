@@ -134,9 +134,13 @@ contains `e2e` or `test`, and a Python with `backend/requirements.txt`).
 
 - No physical phone has opened it. Install, camera and storage persistence are proven in
   Chromium only; Safari on iOS is exercised by user agent, not by WebKit.
-- The laptop program (`host.py`) does not talk to the relay, so a phone and a laptop meet only
-  when the desktop shell (plan Phase 3) or a later host change pushes to it. `CloudSync` is
-  plain `fetch` and can be reused there.
+- Neither laptop program talks to the relay yet: `host.py` does not, and the desktop program
+  (`desktop/`, which serves the host build `ledger/dist` over `app://`) does not either. So a
+  phone and a laptop meet only once one of them pushes to it. `CloudSync` is plain `fetch` and
+  takes a `cloud` option beside the desktop's `sync` channel in `LedgerService`, so wiring it
+  into `boot.ts`'s desktop branch is a small change. In the phone build, `boot.ts` still takes
+  the desktop branch whenever `window.ledgerDesktop` exists, and the service worker is never
+  registered on a non-http(s) origin or under the desktop program.
 - The cloud dashboard does not read `ledger_rows` yet (Phase 5's other half).
 - Restoring a phone's own rows from the relay after its IndexedDB is wiped is not built; the
   shortfall is reported instead (and `navigator.storage.persist()` is requested to make it
