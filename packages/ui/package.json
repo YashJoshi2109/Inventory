@@ -1,0 +1,21 @@
+{
+  "name": "@sear/ui",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The lab's one design system: tokens, theme, layout shell and core components, shared by the cloud app (frontend/) and the offline ledger (ledger/).",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./theme.css": "./src/styles/theme.css",
+    "./tailwind-preset": "./tailwind-preset.js"
+  },
+  "sideEffects": [
+    "*.css"
+  ],
+  "peerDependencies": {
+    "lucide-react": ">=0.400.0",
+    "react": "^18.3.1"
+  }
+}

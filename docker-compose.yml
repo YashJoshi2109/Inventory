@@ -61,8 +61,10 @@ services:
   # ── React/Vite Frontend ───────────────────────────────────────────────────
   frontend:
     build:
-      context: ./frontend
-      dockerfile: Dockerfile
+      # Root context: the frontend imports the shared design system in
+      # packages/ui. frontend/Dockerfile.dockerignore keeps the context small.
+      context: .
+      dockerfile: frontend/Dockerfile
     restart: unless-stopped
     depends_on:
       - backend
