@@ -2,7 +2,13 @@ import { describe, it, expect } from "vitest";
 import {
   batches, cloudPath, isOwnRow, planCloudPush, selectCloudPull, type CloudRow,
 } from "../cloudSync.ts";
-import { blankEventRow, blankItemRow, type EventRow, type ItemRow } from "../schema.ts";
+import {
+  EVENT_COLUMNS, ITEM_COLUMNS, blankEventRow, blankItemRow, type EventRow, type ItemRow,
+} from "../schema.ts";
+import { parseCsv, toCsv } from "../csv.ts";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const ev = (device: string, seq: number, extra: Record<string, string> = {}): EventRow =>
   blankEventRow({
@@ -83,6 +89,37 @@ describe("cloud relay planning (the sync folder's planner, on rows)", () => {
     const s = selectCloudPull("INVA", [forged]);
     expect(s.events).toEqual([]);
     expect(s.malformed).toEqual(["INVC-000001"]);
+  });
+
+  it("a relay round trip does not change one byte of a §2 ledger file", () => {
+    // Every golden ledger file: parsed, sent as the relay stores it (canonical
+    // JSON, sorted keys -- json.dumps(sort_keys=True) in the backend), read
+    // back, picked by the pull planner, and written out again with the
+    // contract's column order. A desktop that mirrors cloud rows into CSV must
+    // get the file it started from.
+    const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "fixtures", "golden");
+    let files = 0;
+    for (const scenario of readdirSync(root)) {
+      const dir = join(root, scenario);
+      if (!statSync(dir).isDirectory()) continue;
+      for (const name of readdirSync(dir).filter((n) => /^(items|log)_.+\.csv$/.test(n))) {
+        const text = readFileSync(join(dir, name), "utf8");
+        const kind = name.startsWith("items_") ? "items" : "log";
+        const columns = kind === "items" ? ITEM_COLUMNS : EVENT_COLUMNS;
+        if (toCsv(parseCsv(text), columns) !== text) continue;      // not in writer form; nothing to compare
+        const device = name.slice(name.indexOf("_") + 1, -4);
+        const relayed: CloudRow[] = parseCsv(text).map((r, i) => {
+          const canonical = JSON.stringify(r, Object.keys(r).sort());
+          return { cursor: i + 1, kind, device_id: device, event_id: r.event_id, row: JSON.parse(canonical) };
+        });
+        const got = selectCloudPull("SOMEONE-ELSE", relayed);
+        expect(got.malformed, `${scenario}/${name}`).toEqual([]);
+        const rows = kind === "items" ? got.items : got.events;
+        expect(toCsv(rows, columns), `${scenario}/${name}`).toBe(text);
+        files++;
+      }
+    }
+    expect(files).toBeGreaterThan(10);
   });
 
   it("batches in order", () => {

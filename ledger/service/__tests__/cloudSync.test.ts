@@ -223,6 +223,29 @@ describe("CloudSync: two phones through the relay", () => {
     expect(a.cloud.status().connected).toBe(false);
   });
 
+  it("runs outside a browser: absolute URL, Node fetch shape, the token kept only where the caller says", async () => {
+    // How the desktop program's main process would use it: no window, no
+    // localStorage, its own config-backed store, an absolute base URL.
+    expect(typeof (globalThis as { window?: unknown }).window).toBe("undefined");
+    const config = new Map<string, string>();
+    const seen: string[] = [];
+    const store = new MemoryLedgerStore({ deviceId: "INVDESK1", now: () => { const t = iso(); tick(); return t; } });
+    const cloud = new CloudSync({
+      baseUrl: "https://lab.example.edu/api/v1/",
+      deviceId: "INVDESK1",
+      fetchImpl: ((url: string, init?: RequestInit) => { seen.push(String(url)); return relay.fetch(url, init); }) as typeof fetch,
+      storage: { getItem: (k) => config.get(k) ?? null, setItem: (k, v) => void config.set(k, v), removeItem: (k) => void config.delete(k) },
+    });
+    const service = new LedgerService({ store, cloud, now: () => clock.ms });
+    service.setUser("desk");
+    await service.connectCloud("desk", "pw", "Bench laptop");
+    await service.scan("LOC-BACK-A1");
+    expect((await service.syncCloud()).ok).toBe(true);
+    expect(seen.every((u) => u.startsWith("https://lab.example.edu/api/v1/"))).toBe(true);
+    expect(JSON.parse(config.get("raid_ledger_cloud:INVDESK1")!).token).toMatch(/^ldt_/);
+    expect(relay.rows.map((r) => r.event_id)).toEqual(["INVDESK1-000001"]);
+  });
+
   it("reports a relay collision rather than overwriting", async () => {
     const a = phone("INVAAAA", "alice");
     await a.service.connectCloud("alice", "pw", "A");

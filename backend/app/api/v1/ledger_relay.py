@@ -25,8 +25,13 @@ Two kinds of bearer token are accepted:
   push rows for that one device only. Re-registering the same device by the
   same user rotates the token; revoking it stops it at once.
 
-Nothing shared is ever built into the client bundle: a phone holds only its own
-device token, obtained by signing in once.
+Nothing shared is ever built into a client: each device holds only its own
+device token, obtained by signing in once. Nothing here assumes a browser --
+there are no cookies and no CORS dependence -- so the phone app (same origin,
+token in localStorage) and the desktop program's main process (any origin,
+token in its own config file, never in the renderer) use the same three calls.
+Rows are kept as sent, so a desktop that writes pulled rows back to CSV in the
+contract's column order reproduces the original bytes.
 """
 from __future__ import annotations
 

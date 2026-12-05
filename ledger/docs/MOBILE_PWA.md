@@ -119,6 +119,34 @@ The admin PIN never leaves a laptop's `config.ini`, so a phone cannot resolve, v
 It shows the conflict queue read-only; a laptop settles it and the correction rows arrive with
 the next sync.
 
+## The desktop program on the same relay (a follow-up PR)
+
+The desktop program will also sync to the cloud whenever it is online, in addition to its
+CSV files and the OneDrive sync folder. Nothing in the relay or the client assumes a browser,
+so that PR adds wiring, not a new protocol:
+
+- **Registration and token.** The same `POST /ledger/devices` (a signed-in user's JWT, once)
+  issues the desktop's device token. The main process holds it in its own config, through
+  `CloudSync`'s `storage` option (any `getItem`/`setItem`/`removeItem` object), and never
+  hands it to the renderer. The relay uses no cookies and does not rely on CORS, so an
+  absolute `baseUrl` (`https://<cloud app>/api/v1`) from Node's `fetch` works as is.
+- **Planning.** `core/cloudSync.ts` (`planCloudPush`, `selectCloudPull`, `batches`) is pure.
+  `service/cloudSync.ts` `CloudSync` imports only `core` and service types, and takes
+  `fetchImpl`, `storage`, `now` and `online` as options. In Node it falls back to an
+  in-memory token store, never to a global `localStorage`. `service/__tests__/cloudSync.test.ts`
+  runs it exactly as a main process would.
+- **Merging.** `CloudSync.sync(local, importRows)` hands pulled rows to whatever `importRows`
+  the caller passes. On the desktop that can be the CSV-backed store, so cloud rows land in
+  the same files, and the same conflict queue, as the folder's.
+- **Verbatim rows.** The relay stores each row as sent (canonical JSON, keys sorted, values
+  untouched). `core/__tests__/cloudSync.test.ts` passes every golden ledger file through the
+  relay's encoding and the pull planner and gets the same CSV bytes back. The backend test
+  `test_values_come_back_byte_for_byte` does the same for unicode, newlines, quotes and
+  padding.
+- **Both channels at once.** `LedgerService` takes `sync` (the folder) and `cloud` (the relay)
+  side by side. Both merge by `event_id`, so a row that arrives both ways is a duplicate, not
+  a conflict.
+
 ## Verifying it
 
 | Command | What it proves |

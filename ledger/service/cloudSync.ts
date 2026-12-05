@@ -1,5 +1,14 @@
 /**
- * CloudSync -- the cloud relay transport for phones (plan Phase 4).
+ * CloudSync -- the cloud relay transport (plan Phase 4), for any device.
+ *
+ * Written for phones first, but nothing here assumes a browser: the HTTP
+ * client (`fetchImpl`), the token store (`storage`), the clock and the online
+ * flag are all injected, and it imports only ledger/core and service types. The
+ * desktop program's main process can construct it with Node's global fetch,
+ * an absolute `baseUrl`, and a `storage` backed by its own config file, so the
+ * device token never reaches the renderer. In a browser the defaults are
+ * window.localStorage and navigator.onLine; outside one, the token lives in
+ * memory until the caller passes a store.
  *
  * A phone has no host and no folder. When it is online it pushes its own rows
  * to the relay (backend `/api/v1/ledger`) and pulls everyone else's; offline it
@@ -11,7 +20,7 @@
  *
  * Credentials: the person signs in once with their cloud account. That access
  * token is used for one request -- registering this device id -- and then
- * dropped. What is kept (in localStorage, per device id) is the per-device token
+ * dropped. What is kept (in `storage`, per device id) is the per-device token
  * the relay issued, which can push rows for this device only and which an owner
  * or admin can revoke. Nothing secret is built into the bundle.
  *
@@ -31,10 +40,18 @@ export interface KeyValueStore {
 }
 
 export interface CloudSyncOptions {
-  /** The cloud API base: "/api/v1" when served by the cloud app's origin. */
+  /**
+   * The cloud API base: "/api/v1" when served by the cloud app's origin, or an
+   * absolute URL (https://<cloud app>/api/v1) from a desktop main process.
+   */
   baseUrl: string;
   deviceId: string;
   fetchImpl?: typeof fetch;
+  /**
+   * Where the device token, cursor and last-synced time are kept. Defaults to
+   * window.localStorage in a browser; a desktop main process passes one backed
+   * by its config file.
+   */
   storage?: KeyValueStore;
   now?: () => number;
   online?: () => boolean;
@@ -70,6 +87,16 @@ function memoryStorage(): KeyValueStore {
   };
 }
 
+/** window.localStorage in a page; nothing in Node, whose global one is not a page's. */
+function browserStorage(): KeyValueStore | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage ?? null;
+  } catch {
+    return null;                 // blocked by the browser's privacy settings
+  }
+}
+
 function isoSeconds(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
@@ -92,7 +119,7 @@ export class CloudSync implements CloudChannel {
     this.base = opts.baseUrl.replace(/\/+$/, "");
     this.deviceId = opts.deviceId;
     this.doFetch = opts.fetchImpl ?? ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a));
-    this.storage = opts.storage ?? globalThis.localStorage ?? memoryStorage();
+    this.storage = opts.storage ?? browserStorage() ?? memoryStorage();
     this.nowMs = opts.now ?? (() => Date.now());
     this.isOnline = opts.online ?? (() => globalThis.navigator?.onLine !== false);
     this.acceptSandbox = opts.acceptSandbox === true;

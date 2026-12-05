@@ -247,6 +247,21 @@ async def test_push_then_pull_round_trips_rows_verbatim(client, sync_engine):
 
 
 @pytest.mark.asyncio
+async def test_values_come_back_byte_for_byte(client, sync_engine):
+    """A desktop mirrors pulled rows into CSV; the relay must not touch a value."""
+    ana = make_user(sync_engine, "ana")
+    token = await register(client, ana, "INVA1")
+    tricky = event("INVA1", 1, user="Zoë Ñúñez", notes='  two\nlines, "quoted", trailing  ',
+                   value="  00614141123452 ", location_context="")
+    await client.post("/api/v1/ledger/rows", json={"events": [tricky]}, headers=auth(token))
+    got = (await pull_all(client, token))[0]["row"]
+    assert got == tricky
+    assert list(got) == sorted(tricky)          # stored as canonical JSON: keys sorted, values untouched
+    for k, v in tricky.items():
+        assert got[k].encode("utf-8") == v.encode("utf-8"), k
+
+
+@pytest.mark.asyncio
 async def test_a_device_cannot_push_another_devices_rows(client, sync_engine):
     ana = make_user(sync_engine, "ana")
     token = await register(client, ana, "INVA1")
