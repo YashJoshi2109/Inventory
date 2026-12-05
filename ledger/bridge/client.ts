@@ -12,7 +12,10 @@
  */
 import { parseCsv, toCsv } from "../core/csv.ts";
 import { EVENT_COLUMNS, ITEM_COLUMNS, type EventRow, type ItemRow } from "../core/schema.ts";
-import type { HostMeta, LedgerMirror, MirrorResult } from "../service/types.ts";
+import type {
+  CheckpointFiles, FolderSyncResult, HostMeta, LedgerMirror, MirrorResult, PinVerdict,
+  PinVerifier, PublishResult, SharedRows, SyncChannel, SyncStatus,
+} from "../service/types.ts";
 
 export type { HostMeta } from "../service/types.ts";
 
@@ -90,5 +93,105 @@ export class NullMirror implements LedgerMirror {
   async readAll() { return { items: [] as ItemRow[], events: [] as EventRow[] }; }
   async write(): Promise<MirrorResult> {
     return { itemsWritten: 0, eventsWritten: 0, duplicatesSkipped: 0, collisions: [] };
+  }
+}
+
+async function postJson(doFetch: typeof fetch, url: string, body: unknown): Promise<{ status: number; body: any }> {
+  const res = await doFetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let parsed: any = {};
+  try { parsed = await res.json(); } catch { /* an empty or non-JSON body */ }
+  return { status: res.status, body: parsed };
+}
+
+/**
+ * The admin PIN, checked by the host: hashlib PBKDF2 against config.ini, with
+ * an attempt count that lives in the host process, so reloading the page does
+ * not reset it. The hash never reaches the browser.
+ */
+export class HostPinVerifier implements PinVerifier {
+  private readonly base: string;
+  private readonly doFetch: typeof fetch;
+
+  constructor(opts: BridgeOptions = {}) {
+    this.base = opts.baseUrl ?? "";
+    this.doFetch = opts.fetchImpl ?? globalThis.fetch;
+  }
+
+  async verify(pin: string): Promise<PinVerdict> {
+    try {
+      const { body } = await postJson(this.doFetch, `${this.base}/api/admin/pin`, { pin });
+      if (body?.ok === true) return { ok: true };
+      return {
+        ok: false,
+        reason: body?.reason ?? "wrong",
+        retryAfterS: body?.retryAfterS,
+        message: body?.message ?? "bad admin PIN",
+      };
+    } catch {
+      return { ok: false, reason: "unavailable", message: "the local host is not answering; admin actions need it" };
+    }
+  }
+}
+
+/**
+ * The sync folder through the host. The browser cannot open a folder; the
+ * host carries out core/sync.ts's rules on the file side and hands back the
+ * peers' rows as CSV, which is parsed here by ledger/core.
+ */
+export class HostSync implements SyncChannel {
+  private readonly base: string;
+  private readonly doFetch: typeof fetch;
+
+  constructor(opts: BridgeOptions = {}) {
+    this.base = opts.baseUrl ?? "";
+    this.doFetch = opts.fetchImpl ?? globalThis.fetch;
+  }
+
+  async status(): Promise<SyncStatus> {
+    const res = await this.doFetch(`${this.base}/api/sync`, { headers: { Accept: "application/json" } });
+    if (!res.ok) throw new Error(`sync status failed: HTTP ${res.status}`);
+    return (await res.json()) as SyncStatus;
+  }
+
+  async setFolder(path: string): Promise<SyncStatus> {
+    const { status, body } = await postJson(this.doFetch, `${this.base}/api/sync/folder`, { path });
+    if (status !== 200) throw new Error(body?.error ?? `HTTP ${status}`);
+    return body as SyncStatus;
+  }
+
+  async sync(): Promise<FolderSyncResult> {
+    try {
+      const { status, body } = await postJson(this.doFetch, `${this.base}/api/sync`, {});
+      if (status !== 200) return { ok: false, error: body?.error ?? `HTTP ${status}` };
+      return body as FolderSyncResult;
+    } catch (e) {
+      return { ok: false, error: `the local host is not answering: ${(e as Error).message}` };
+    }
+  }
+
+  async readShared(): Promise<SharedRows> {
+    const res = await this.doFetch(`${this.base}/api/ledgers`, { headers: { Accept: "application/json" } });
+    if (!res.ok) throw new Error(`bridge read failed: HTTP ${res.status}`);
+    const body = (await res.json()) as {
+      synced?: { name: string; text: string }[];
+      checkpoints?: { name: string; text: string }[];
+    };
+    const out: SharedRows = { items: [], events: [], files: [] };
+    for (const f of [...(body.checkpoints ?? []), ...(body.synced ?? [])]) {
+      const rows = parseCsv(f.text ?? "");
+      if (f.name.startsWith("items_")) out.items.push(...(rows as ItemRow[]));
+      else out.events.push(...(rows as EventRow[]));      // log_* and event_log_*
+      out.files.push(f.name);
+    }
+    return out;
+  }
+
+  async publishCheckpoint(pin: string, files: CheckpointFiles): Promise<PublishResult> {
+    const { body } = await postJson(this.doFetch, `${this.base}/api/admin/checkpoint`, { pin, ...files });
+    return body as PublishResult;
   }
 }

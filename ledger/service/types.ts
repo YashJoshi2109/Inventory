@@ -15,7 +15,8 @@ import { COMMAND_IDLE_SECONDS, LAB_LOCATIONS } from "../core/locations.ts";
  * one step away from reaching in for a function.
  */
 export type { EventRow, ItemRow } from "../core/schema.ts";
-export type { Conflict, StatusRow, StatusKind, Confidence } from "../core/status.ts";
+export type { Conflict, ConflictKind, StatusRow, StatusSource, Confidence } from "../core/status.ts";
+export type { PinVerdict, PinVerifier } from "./pin.ts";
 export type { StoreMeta } from "../store/types.ts";
 export type { CommandVerb } from "../core/locations.ts";
 
@@ -32,10 +33,14 @@ export interface LedgerConfig {
    */
   commandIdleSeconds?: number;
   /**
-   * SHA-256 of the admin PIN from config.ini. Empty or absent means no PIN is
-   * configured, which blocks the gated actions and says so.
+   * The admin PIN hash as config.ini's `admin_pin_sha256` holds it: salted
+   * PBKDF2 (`pbkdf2_sha256$...`) or a legacy bare sha256. Used only by
+   * LocalPinVerifier; the shipped program asks the host instead. Empty or
+   * absent means no PIN is configured, which blocks the gated actions.
    */
   adminPinSha256?: string;
+  /** RFID observations below this confidence (0..1) make no claim. */
+  rfidMinConfidence?: number;
 }
 
 export const DEFAULT_CONFIG: LedgerConfig = {
@@ -103,14 +108,84 @@ export interface HostMeta {
   eventsFile: string;
   /** True when started with --demo: a separate data-demo/ folder. */
   demoMode?: boolean;
-  /** SHA-256 of the admin PIN from config.ini, or "" when none is set. */
-  adminPinSha256?: string;
+  /** Whether config.ini holds an admin PIN. The hash itself never leaves the host. */
+  adminPinSet?: boolean;
+  /** The shared sync folder from config.ini, or "" when none is chosen. */
+  syncFolder?: string;
+  /** When this install last synced, or null if never. */
+  lastSyncedUtc?: string | null;
 }
 
 export interface MirrorResult {
   itemsWritten: number;
   eventsWritten: number;
   duplicatesSkipped: number;
+  collisions: string[];
+  /** Rows refused because another device wrote them. */
+  foreignRefused?: number;
+}
+
+/** Where the shared folder stands, for the "last synced" banner. */
+export interface SyncStatus {
+  syncFolder: string;
+  reachable: boolean;
+  lastSyncedUtc: string | null;
+}
+
+/** What one sync did on the file side (manual section 3). */
+export interface FolderSyncResult {
+  ok: boolean;
+  error?: string;
+  at?: string;
+  pushed?: string[];
+  pulled?: string[];
+  pushRefused?: { file: string; reason: string }[];
+  rejected?: { file: string; have: number; incoming: number }[];
+  skipped?: { file: string; reason: string }[];
+  checkpoint?: string[];
+  warning?: string;
+  lastSyncedUtc?: string | null;
+}
+
+/** Rows held from other devices and from reconciled checkpoints. */
+export interface SharedRows {
+  items: ItemRow[];
+  events: EventRow[];
+  /** File names they came from, for the health panel. */
+  files: string[];
+}
+
+export interface CheckpointFiles {
+  items: string;
+  events: string;
+  status: string;
+}
+
+export interface PublishResult {
+  ok: boolean;
+  files?: string[];
+  error?: string;
+  reason?: string;
+  retryAfterS?: number;
+}
+
+/**
+ * The sync folder, as the service sees it. The browser cannot touch folders,
+ * so the host implements this (bridge/client.ts); an Electron main process
+ * implements it with node:fs (node/folderSync.ts). Both carry out the plans
+ * core/sync.ts makes.
+ */
+export interface SyncChannel {
+  status(): Promise<SyncStatus>;
+  setFolder(path: string): Promise<SyncStatus>;
+  sync(): Promise<FolderSyncResult>;
+  readShared(): Promise<SharedRows>;
+  publishCheckpoint(pin: string, files: CheckpointFiles): Promise<PublishResult>;
+}
+
+/** A sync as the user sees it: the file side plus what entered this instance. */
+export interface SyncReport extends FolderSyncResult {
+  imported: { items: number; events: number };
   collisions: string[];
 }
 
@@ -132,4 +207,6 @@ export interface BootstrapReport {
   duplicatesSkipped: number;
   /** event_ids where disk and IndexedDB disagree. Surfaced, never auto-resolved. */
   collisions: string[];
+  /** Rows taken in from peers' files and checkpoints already held on disk. */
+  importedShared?: { items: number; events: number };
 }

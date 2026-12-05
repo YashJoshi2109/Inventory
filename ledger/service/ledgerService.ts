@@ -9,7 +9,10 @@
  * status all come from ledger/core, so offline mode and cloud mode cannot
  * disagree about what a ledger means.
  */
-import { computeStatus } from "../core/status.ts";
+import { computeStatus, statusSnapshotRows, STATUS_SNAPSHOT_COLUMNS } from "../core/status.ts";
+import { buildCheckpoint } from "../core/sync.ts";
+import { toCsv } from "../core/csv.ts";
+import { EVENT_COLUMNS, ITEM_COLUMNS } from "../core/schema.ts";
 import { mergeEventRows } from "../core/merge.ts";
 import { buildRegistry } from "../core/registry.ts";
 import { normalizeGtin, parseGs1 } from "../core/gs1.ts";
@@ -18,8 +21,10 @@ import type { EventRow, ItemAction, ItemRow } from "../core/schema.ts";
 import type { LedgerStore, StoreMeta } from "../store/types.ts";
 import {
   DEFAULT_CONFIG, type BootstrapReport, type Classification, type LedgerConfig,
-  type LedgerMirror, type ScanOutcome, type StatusView,
+  type LedgerMirror, type PublishResult, type ScanOutcome, type StatusView,
+  type SyncChannel, type SyncReport, type SyncStatus,
 } from "./types.ts";
+import { LocalPinVerifier, type PinVerifier } from "./pin.ts";
 import { COMMAND_IDLE_SECONDS, commandFor, type CommandVerb } from "../core/locations.ts";
 import { parseCatalog } from "../core/catalog.ts";
 
@@ -38,16 +43,6 @@ export const UNRECOGNISED_MARKER = "unrecognised-identifier";
  * sheet. The timestamp is the import's own: no past event is invented.
  */
 export const CATALOG_IMPORT_MARKER = "catalog-import";
-
-/**
- * SHA-256 as lower-case hex, matching what `hashlib.sha256(pin).hexdigest()`
- * writes into config.ini. Web Crypto is available in the browser and in Node.
- */
-async function sha256Hex(text: string): Promise<string> {
-  const bytes = new TextEncoder().encode(text);
-  const hash = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
 
 /** What an import did, or would do when `dryRun` is set. */
 export interface CatalogImportReport {
@@ -72,6 +67,25 @@ export interface LedgerServiceOptions {
   mirror?: LedgerMirror;
   /** Injected so tests are deterministic. */
   now?: () => number;
+  /**
+   * Who checks the admin PIN. The shipped program passes HostPinVerifier, so
+   * the host's hashlib and attempt count decide; the default checks the hash in
+   * `config.adminPinSha256` with WebCrypto.
+   */
+  pin?: PinVerifier;
+  /** The shared sync folder, when there is a file side to carry it out. */
+  sync?: SyncChannel;
+}
+
+/** How long an unlocked admin session lasts without use. */
+export const ADMIN_SESSION_MS = 5 * 60 * 1000;
+
+/** Thrown when an admin-gated action is refused; `reason` says why. */
+export class AdminRefusedError extends Error {
+  constructor(message: string, readonly reason: string, readonly retryAfterS?: number) {
+    super(message);
+    this.name = "AdminRefusedError";
+  }
 }
 
 interface Armed {
@@ -97,12 +111,15 @@ export class LedgerService {
   private readonly store: LedgerStore;
   private readonly mirror: LedgerMirror | null;
   private readonly nowMs: () => number;
+  private readonly pinVerifier: PinVerifier;
+  private readonly syncChannel: SyncChannel | null;
 
   /** Ephemeral session state. Deliberately not persisted. */
   private user = "";
   private armed: Armed | null = null;
   private mode: Mode | null = null;
-  private adminUnlocked = false;
+  /** The admin session ends at this time; 0 when locked. */
+  private adminUntilMs = 0;
   /**
    * Upper-cased location code -> the key as config.ini spelled it. Python's
    * configparser lowercases option keys unless told otherwise, so a config
@@ -121,6 +138,9 @@ export class LedgerService {
     );
     this.mirror = opts.mirror ?? null;
     this.nowMs = opts.now ?? (() => Date.now());
+    this.pinVerifier = opts.pin
+      ?? new LocalPinVerifier(() => this.config.adminPinSha256 ?? "", this.nowMs);
+    this.syncChannel = opts.sync ?? null;
   }
 
   // -- session -------------------------------------------------------------
@@ -381,11 +401,14 @@ export class LedgerService {
    */
   async confirm(eventId: string, context: { location?: string; command?: string }): Promise<EventRow> {
     if (!this.user) throw new Error("pick your name before confirming");
+    await this.requireEvent(eventId);
+    const location = (context.location ?? "").trim().toUpperCase();
+    if (location && !this.knownLocation(location)) throw new Error(`${location} is not a configured location`);
     return this.appendAndMirror({
       event_type: "confirmation",
       value: eventId,
       user: this.user,
-      location_context: (context.location ?? "").toUpperCase(),
+      location_context: location,
       command_context: context.command ?? "",
     });
   }
@@ -453,28 +476,179 @@ export class LedgerService {
   // -- admin gate ----------------------------------------------------------
 
   /**
-   * Manual §4: the PIN gates revise, retire, void and amend. The manual is
-   * equally clear about what it is worth -- "a PIN protects against accidents,
-   * not attackers with file access" -- which is why the hash sits in
-   * config.ini and is compared here rather than defended.
+   * Manual §4: the PIN gates revise, retire, void, amend, conflict resolution
+   * and checkpoint publishing. Every gated method takes the PIN; one called
+   * without it uses an unlocked session, which ends after ADMIN_SESSION_MS
+   * without use or on lockAdmin(). The verifier owns the attempt limit, so a
+   * session cannot be used to dodge it.
    */
   async unlockAdmin(pin: string): Promise<boolean> {
-    const expected = (this.config.adminPinSha256 ?? "").trim().toLowerCase();
-    if (!expected) {
-      throw new Error("no admin PIN is set in config.ini; corrections are blocked until one is");
+    const verdict = await this.pinVerifier.verify(pin);
+    if (verdict.ok) {
+      this.adminUntilMs = this.nowMs() + ADMIN_SESSION_MS;
+      return true;
     }
-    this.adminUnlocked = (await sha256Hex(pin)) === expected;
-    return this.adminUnlocked;
+    this.adminUntilMs = 0;
+    if (verdict.reason === "unset" || verdict.reason === "locked" || verdict.reason === "unavailable") {
+      throw new AdminRefusedError(verdict.message, verdict.reason, verdict.retryAfterS);
+    }
+    return false;
   }
 
-  lockAdmin(): void { this.adminUnlocked = false; }
-  isAdminUnlocked(): boolean { return this.adminUnlocked; }
+  lockAdmin(): void { this.adminUntilMs = 0; }
+  isAdminUnlocked(): boolean { return this.adminUntilMs > this.nowMs(); }
 
-  private requireAdmin(): void {
-    if (!(this.config.adminPinSha256 ?? "").trim()) {
-      throw new Error("no admin PIN is set in config.ini; corrections are blocked until one is");
+  private async requireAdmin(pin?: string): Promise<void> {
+    if (pin) {
+      const verdict = await this.pinVerifier.verify(pin);
+      if (!verdict.ok) throw new AdminRefusedError(verdict.message, verdict.reason, verdict.retryAfterS);
+      return;
     }
-    if (!this.adminUnlocked) throw new Error("admin PIN required");
+    if (this.isAdminUnlocked()) {
+      this.adminUntilMs = this.nowMs() + ADMIN_SESSION_MS;     // idle, not elapsed
+      return;
+    }
+    // Asked with no PIN, the verifier says "unset" when there is none to give.
+    const verdict = await this.pinVerifier.verify("");
+    throw new AdminRefusedError(
+      verdict.ok ? "admin PIN required" : verdict.message,
+      verdict.ok ? "wrong" : verdict.reason,
+    );
+  }
+
+  private async requireEvent(eventId: string): Promise<EventRow> {
+    const id = (eventId ?? "").trim();
+    const found = (await this.store.getEvents()).find((e) => e.event_id === id);
+    if (!found) throw new Error(`no event ${id || "(none given)"}`);
+    return found;
+  }
+
+  private appendCorrection(target: string, verb: "void" | "amend", reason: string, location = ""): Promise<EventRow> {
+    return this.appendAndMirror({
+      event_type: "correction",
+      value: target,
+      user: this.user || "admin",
+      location_context: location,
+      command_context: verb,
+      notes: reason.trim(),
+    });
+  }
+
+  /**
+   * Take an event out of consideration (manual §2.2). The original row is
+   * untouched; a correction row names it and syncs like any other row. A
+   * correction may itself be voided, which undoes it.
+   */
+  async voidEvent(eventId: string, opts: { pin?: string; reason?: string } = {}): Promise<EventRow> {
+    await this.requireAdmin(opts.pin);
+    const target = await this.requireEvent(eventId);
+    return this.appendCorrection(target.event_id, "void", opts.reason ?? "");
+  }
+
+  /** Replace an event's location context. An empty location un-places it. */
+  async amendEvent(eventId: string, location: string, opts: { pin?: string; reason?: string } = {}): Promise<EventRow> {
+    await this.requireAdmin(opts.pin);
+    const target = await this.requireEvent(eventId);
+    const loc = (location ?? "").trim().toUpperCase();
+    if (loc && !this.knownLocation(loc)) throw new Error(`${loc} is not a configured location`);
+    return this.appendCorrection(target.event_id, "amend", opts.reason ?? "", loc);
+  }
+
+  /** The admin conflict queue. Computed from the ledgers every time, never stored. */
+  async getConflictQueue() {
+    return (await this.getStatus()).conflicts;
+  }
+
+  /**
+   * Settle a queued conflict by naming the event that is right. Every other
+   * event in that entry is voided with an ordinary correction row, so the
+   * resolution syncs like any scan and every instance converges on it.
+   */
+  async resolveConflict(
+    itemId: string, keepEventId: string, opts: { pin?: string; reason?: string } = {},
+  ): Promise<{ kept: string; voided: string[] }> {
+    await this.requireAdmin(opts.pin);
+    const entry = (await this.getConflictQueue())
+      .find((c) => c.item_id === itemId && c.kind !== "id-collision");
+    if (!entry) throw new Error(`${itemId || "that item"} has nothing in the conflict queue`);
+    if (!entry.event_ids.includes(keepEventId)) {
+      throw new Error(`keep must be one of ${entry.event_ids.join(", ")}`);
+    }
+    const reason = (opts.reason ?? "").trim() || `conflict resolved: kept ${keepEventId}`;
+    const voided: string[] = [];
+    for (const id of entry.event_ids) {
+      if (id === keepEventId) continue;
+      await this.appendCorrection(id, "void", reason);
+      voided.push(id);
+    }
+    return { kept: keepEventId, voided };
+  }
+
+  // -- sync folder (manual §3) ---------------------------------------------
+
+  /** True when there is a file side to sync through. */
+  canSync(): boolean { return this.syncChannel !== null; }
+
+  async syncStatus(): Promise<SyncStatus | null> {
+    if (!this.syncChannel) return null;
+    try {
+      return await this.syncChannel.status();
+    } catch {
+      return null;
+    }
+  }
+
+  async setSyncFolder(path: string): Promise<SyncStatus> {
+    if (!this.syncChannel) throw new Error("no local host: this browser cannot reach a folder");
+    return this.syncChannel.setFolder(path);
+  }
+
+  /**
+   * Push own files, pull everyone else's and the newest checkpoint, then take
+   * the rows into this instance. Safe offline: an unreachable folder is a
+   * result, not an exception, and the status keeps its "last synced" time.
+   */
+  async sync(): Promise<SyncReport> {
+    if (!this.syncChannel) throw new Error("no local host: this browser cannot reach a folder");
+    const result = await this.syncChannel.sync();
+    const report: SyncReport = { ...result, imported: { items: 0, events: 0 }, collisions: [] };
+    // Import what is held even when this sync failed: an earlier sync's files
+    // are still on disk and still true.
+    const imported = await this.importShared();
+    report.imported = { items: imported.itemsAdded, events: imported.eventsAdded };
+    report.collisions = imported.collisions;
+    return report;
+  }
+
+  /** Rows from peers' files and from checkpoints, into the store. */
+  private async importShared() {
+    if (!this.syncChannel) return { itemsAdded: 0, eventsAdded: 0, duplicatesSkipped: 0, collisions: [] as string[] };
+    const shared = await this.syncChannel.readShared();
+    return this.store.importRows({ items: shared.items, events: shared.events });
+  }
+
+  /**
+   * Publish a reconciled checkpoint (manual §3 rule 3): every row known,
+   * deduped by event_id and sorted deterministically, plus the derived status
+   * as an informational snapshot. Refused while an event_id carries two
+   * payloads: a checkpoint would make one of them disappear for every
+   * instance that bootstraps from it.
+   */
+  async publishCheckpoint(pin: string): Promise<PublishResult> {
+    if (!this.syncChannel) throw new Error("no local host: this browser cannot reach a folder");
+    if (!pin) throw new AdminRefusedError("admin PIN required", "wrong");
+    const [items, events] = await Promise.all([this.store.getItems(), this.store.getEvents()]);
+    const cp = buildCheckpoint(items, events);
+    if (cp.collisions.length) {
+      throw new Error(`refusing to publish: ${cp.collisions.length} event_id(s) carry two different rows `
+        + `(${cp.collisions.slice(0, 3).join(", ")}); resolve them first`);
+    }
+    const status = await this.getStatus();
+    return this.syncChannel.publishCheckpoint(pin, {
+      items: toCsv(cp.items, ITEM_COLUMNS),
+      events: toCsv(cp.events, EVENT_COLUMNS),
+      status: toCsv(statusSnapshotRows(status.rows), STATUS_SNAPSHOT_COLUMNS),
+    });
   }
 
   // -- catalog import ------------------------------------------------------
@@ -541,8 +715,8 @@ export class LedgerService {
   }
 
   /** Admin-gated (manual §4); the ledger records it as an append-only revision. */
-  async reviseItem(itemId: string, action: ItemAction, patch: Partial<ItemRow>): Promise<ItemRow> {
-    this.requireAdmin();
+  async reviseItem(itemId: string, action: ItemAction, patch: Partial<ItemRow>, pin?: string): Promise<ItemRow> {
+    await this.requireAdmin(pin);
     const items = await this.store.getItems();
     const current = buildRegistry(items).byItemId.get(itemId);
     if (!current) throw new Error(`unknown item ${itemId}`);
@@ -567,7 +741,11 @@ export class LedgerService {
     const [items, events] = await Promise.all([this.store.getItems(), this.store.getEvents()]);
     const result = computeStatus({
       items, events,
-      config: { ambiguitySeconds: this.config.ambiguitySeconds, locations: this.config.locations },
+      config: {
+        ambiguitySeconds: this.config.ambiguitySeconds,
+        locations: this.config.locations,
+        rfidMinConfidence: this.config.rfidMinConfidence,
+      },
     });
     return {
       rows: result.rows,
@@ -630,12 +808,16 @@ export class LedgerService {
     report.duplicatesSkipped += imported.duplicatesSkipped;
     report.collisions.push(...imported.collisions);
 
-    // Store -> disk, for rows the disk lacks. mergeEventRows is the single
-    // authority on what "already present" means.
+    // Store -> disk, for this device's rows the disk lacks. Only this device's:
+    // the store also holds rows pulled from peers and checkpoints, and writing
+    // those into our own file would publish them under our name.
+    const own = (await this.store.meta()).deviceId;
     const diskEventIds = new Set(disk.events.map((r) => r.event_id));
-    const missingEvents = localEvents.filter((r) => !diskEventIds.has(r.event_id));
+    const missingEvents = localEvents.filter((r) =>
+      !diskEventIds.has(r.event_id) && r.device_id === own && r.event_id.startsWith(own + "-"));
     const diskItemIds = new Set(disk.items.map((r) => r.event_id));
-    const missingItems = localItems.filter((r) => !diskItemIds.has(r.event_id));
+    const missingItems = localItems.filter((r) =>
+      !diskItemIds.has(r.event_id) && r.event_id.startsWith(own + "-I-"));
 
     if (missingEvents.length || missingItems.length) {
       const written = await this.mirror.write({ items: missingItems, events: missingEvents });
@@ -649,6 +831,19 @@ export class LedgerService {
     const merged = mergeEventRows([disk.events, localEvents]);
     for (const c of merged.collisions) {
       if (!report.collisions.includes(c.event_id)) report.collisions.push(c.event_id);
+    }
+
+    // Peers' files and checkpoints already pulled by an earlier sync: a
+    // relaunch, or a browser whose IndexedDB was wiped, gets them back without
+    // waiting for the folder (which may be unplugged).
+    try {
+      const shared = await this.importShared();
+      report.importedShared = { items: shared.itemsAdded, events: shared.eventsAdded };
+      for (const id of shared.collisions) {
+        if (!report.collisions.includes(id)) report.collisions.push(id);
+      }
+    } catch {
+      // The host predates sync, or the read failed: own rows are already in.
     }
 
     return report;
