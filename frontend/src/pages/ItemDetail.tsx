@@ -5,6 +5,7 @@ import toast from "react-hot-toast";
 import { ArrowLeft, QrCode, Printer, Barcode } from "lucide-react";
 import { itemsApi } from "@/api/items";
 import { ledgerApi, describeLedgerRow } from "@/api/ledger";
+import { LedgerWhereabouts, useWhereabouts } from "@/components/ledger/LedgerWhereabouts";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -54,14 +55,15 @@ export function ItemDetail() {
     staleTime: Infinity,
   });
 
-  // What phones and lab computers last recorded for this item. Read only:
-  // it never changes the stock above, which comes from the cloud's own events.
+  // What phones and lab computers last recorded for this item. It changes the
+  // stock below only through two-way sync (backend ledger_ingest), never here.
   const { data: ledger } = useQuery({
     queryKey: ["item-ledger", itemId],
     queryFn: () => ledgerApi.activity({ item_id: itemId, limit: 5 }),
     enabled: Number.isFinite(itemId) && !!item,
     retry: false,
   });
+  const ledgerState = useWhereabouts(Number.isFinite(itemId) && item ? [itemId] : [])[String(itemId)];
 
   const status = useMemo(() => {
     if (!item) return "OUT";
@@ -211,8 +213,24 @@ export function ItemDetail() {
       <Card className="p-5" data-testid="item-ledger">
         <h3 className="text-sm font-semibold text-slate-200 mb-1">In the offline ledger</h3>
         <p className="text-xs text-slate-400 mb-3">
-          Scans from phones and lab computers, as recorded. They do not change the stock below.
+          Scans from phones and lab computers, as recorded. They change the stock below only while two-way sync is on.
         </p>
+        <div className="mb-3 flex flex-wrap items-start gap-x-6 gap-y-2">
+          <div>
+            <p className="text-xs text-slate-400">Where the ledger has it</p>
+            <LedgerWhereabouts w={ledgerState} />
+          </div>
+          <div data-testid="ledger-on-hand">
+            <p className="text-xs text-slate-400">What phones and computers show on hand</p>
+            <p className="text-sm text-slate-200 font-mono">
+              {!ledgerState?.ledger_on_hand
+                ? "not published yet"
+                : Object.keys(ledgerState.ledger_on_hand).length === 0
+                  ? "none"
+                  : Object.entries(ledgerState.ledger_on_hand).map(([code, q]) => `${q} on ${code}`).join(", ")}
+            </p>
+          </div>
+        </div>
         {!ledger?.rows.length ? (
           <p className="text-sm text-slate-500">No phone or lab computer has scanned this item yet.</p>
         ) : (
