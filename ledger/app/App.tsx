@@ -211,26 +211,28 @@ export function App() {
   const cloudNow = cloud ?? booted.service.cloudStatus();
 
   // An empty ledger on a device that can reach the cloud offers the lab's
-  // inventory first: it is already there, published by the cloud app.
-  const firstRun = (onAddItems?: () => void) => !booted.service.canCloudSync() ? undefined : (
-    <CloudFirstRun
-      connected={Boolean(cloudNow?.connected)}
-      onConnect={() => {
-        setTab("sync");
-        requestAnimationFrame(() => {
-          const field = document.getElementById("cloud-username");
-          field?.scrollIntoView({ block: "center" });
-          field?.focus();
-        });
-      }}
-      onSync={async () => {
-        const r = await booted.service.syncCloud().catch(() => null);
-        setCloud(booted.service.cloudStatus());
-        if (r && !r.ok && r.error) toast.error(r.error);
-        await refresh();
-      }}
-      onAddItems={onAddItems}
-    />
+  // inventory first: it is already there, published by the cloud app. One
+  // action, offered the same way on Scan (in the first-run coach mark),
+  // Status and Items: not connected -> the sign-in on Sync; connected -> sync.
+  const cloudLoad = !booted.service.canCloudSync() ? undefined : {
+    connected: Boolean(cloudNow?.connected),
+    onConnect: () => {
+      setTab("sync");
+      requestAnimationFrame(() => {
+        const field = document.getElementById("cloud-username");
+        field?.scrollIntoView({ block: "center" });
+        field?.focus();
+      });
+    },
+    onSync: async () => {
+      const r = await booted.service.syncCloud().catch(() => null);
+      setCloud(booted.service.cloudStatus());
+      if (r && !r.ok && r.error) toast.error(r.error);
+      await refresh();
+    },
+  };
+  const firstRun = (onAddItems?: () => void) => cloudLoad && (
+    <CloudFirstRun {...cloudLoad} onAddItems={onAddItems} />
   );
   const story = runtimeStory({
     pwa: booted.pwa,
@@ -394,6 +396,7 @@ export function App() {
           user={user}
           onChanged={refresh}
           ledgerEmpty={items.length === 0 && events.length === 0}
+          cloudLoad={cloudLoad}
           onOpenCodes={openCodes}
           onPrint={openPrint}
         />

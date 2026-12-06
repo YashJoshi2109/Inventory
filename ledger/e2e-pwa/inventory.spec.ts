@@ -38,7 +38,7 @@ async function audit(page: Page, label: string) {
   const axe = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
   expect(axe.violations.map((v) => `${label}: ${v.id} x${v.nodes.length} ${v.nodes[0]?.target.join(" ")}`)).toEqual([]);
   const small = await page.evaluate(() => Array.from(
-    document.querySelectorAll("[data-testid='cloud-first-run'] button"),
+    document.querySelectorAll("[data-testid='cloud-first-run'] button, [data-testid='coach-mark'] button"),
   ).map((b) => b.getBoundingClientRect()).filter((r) => r.width && (r.width < 44 || r.height < 44)).length);
   expect(small, `${label}: first-run buttons under 44 px`).toBe(0);
 }
@@ -56,6 +56,20 @@ test("a fresh phone loads the lab's inventory from the cloud, and its scan shows
   const page = await openApp(ctx);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await signIn(page, "maria");
+
+  // Scan's first-run coach mark offers the same action first, beside the codes and labels.
+  await tab(page, "scan");
+  const coach = page.getByTestId("coach-mark");
+  await expect(coach.getByRole("button", { name: "Load the lab's inventory from the cloud" })).toBeVisible();
+  await expect(coach.getByRole("button", { name: "Show me the codes" })).toBeVisible();
+  await expect(coach.getByRole("button", { name: "Print shelf labels" })).toBeVisible();
+  await coach.scrollIntoViewIfNeeded();
+  await shot(page, "pwa-first-run-scan-light");
+  await audit(page, "first run on Scan, light");
+  await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+  await shot(page, "pwa-first-run-scan-dark");
+  await audit(page, "first run on Scan, dark");
+  await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
 
   // Empty, and the empty state offers the cloud first, in light and dark.
   await tab(page, "status");
@@ -94,6 +108,8 @@ test("a fresh phone loads the lab's inventory from the cloud, and its scan shows
   // The cloud's printed shelf QR is a place here; the item's label is the item.
   await scan(page, "LOC:A1");
   await expect(page.locator("[data-scan-result]")).toContainText("Shelf A1");
+  // The coach mark has gone: the ledger is no longer empty.
+  await expect(page.getByTestId("coach-mark")).toHaveCount(0);
   await scan(page, "E280111222233344440028");
   const after = await statusRows(page);
   expect(after.find((r) => r.includes("Infrared body thermometer"))).toContain("on Shelf A1 (Woolf Hall SEAR Lab)");
