@@ -623,7 +623,7 @@ async def test_dismissing_with_void_tells_every_device(lab, client):
     rid = lab.one("SELECT id FROM ledger_review WHERE status = 'open'")
     r = await client.post(f"/api/v1/ledger/cloud/review/{rid}/dismiss", json={"void": True}, headers=admin)
     assert r.status_code == 200 and len(r.json()["voids"]) == 1
-    assert ingest_records(lab)[row["event_id"]][0] == "skipped"
+    assert ingest_records(lab)[row["event_id"]][0] == "voided"
     assert any(x.get("event_type") == "correction" and x["value"] == row["event_id"] for x in lab.relay(lab.cloud))
 
 
@@ -1203,40 +1203,81 @@ async def test_two_devices_and_the_cloud_racing_on_one_item_never_double_count(l
 
 @pytest.mark.parametrize("seed", range(int(os.getenv("LEDGER_PROPERTY_SEEDS", "12"))))
 async def test_random_sequences_never_drift_or_go_negative(lab, client, seed):
-    """Random place/checkout/return/void/amend from two devices against a replay model.
+    """Random rows from two devices, admin dismissals and concurrent cloud writes, against a replay model.
 
-    The model is the inventory events themselves: stock_levels must always
-    equal their replay, never be negative, the single printer is never more
-    than one unit, and every pushed row is recorded exactly once.
+    Rows: place, checkout and return (some carrying qty=2), void and amend of
+    any earlier row (so voids of voids too). Between pushes an admin sometimes
+    dismisses an open review with void, and the cloud app stocks a walkie
+    talkie out or moves one through InventoryService at the same moment as a
+    push. The model is the inventory events themselves: stock_levels always
+    equals their replay and is never negative, no unit is invented (one
+    printer, at most three walkie talkies), and every pushed row is recorded
+    exactly once.
     """
     import random
+
+    from fastapi import HTTPException
+
+    from app.schemas.transaction import StockOutRequest, TransferRequest
+    from app.services.inventory_service import InventoryService
     rng = random.Random(seed)
     await set_mode(client, lab, "on")
+    admin = jwt(lab, "lab-admin", True)
     devices = [await Device(client, lab, "PHONE1").register(), await Device(client, lab, "DESK1").register()]
     shelves = ["LOC-A1", "LOC-B1", "LOC-C1", "LOC-D2", "LOC-F1"]
     labels = [ZEBRA, WALKIE]
+    walkie = lab.ids["WC-WALKIE-001"]
+    uid = lab.one("SELECT id FROM users WHERE username = 'lab-manager'")
+
+    async def cloud_write() -> None:
+        async with lab.make() as s, s.begin():
+            svc = InventoryService(s)
+            held = [loc for (loc,) in (await s.execute(sa.text(
+                "SELECT location_id FROM stock_levels WHERE item_id = :i AND quantity > 0"), {"i": walkie})).all()]
+            if not held:
+                return
+            src = rng.choice(held)
+            try:
+                if rng.random() < 0.5:
+                    await svc.stock_out(StockOutRequest(item_id=walkie, location_id=src, quantity=Decimal(1)),
+                                        uid, ["admin"])
+                else:
+                    dst = rng.choice([lab.ids[c] for c in ("A1", "B1", "C1") if lab.ids[c] != src])
+                    await svc.transfer(TransferRequest(item_id=walkie, from_location_id=src, to_location_id=dst,
+                                                       quantity=Decimal(1)), uid)
+            except HTTPException:
+                pass                                       # the cloud's own refusal: nothing written
+        await lab.run(lp.deliver)
+
     sent: list[dict[str, str]] = []
     t = 0
-    for _ in range(14):
+    for _ in range(16):
         dev = rng.choice(devices)
         t += rng.choice([3, 20, 45])                       # sometimes inside the ambiguity window
         at = f"2026-12-06T{10 + t // 3600:02d}:{(t // 60) % 60:02d}:{t % 60:02d}Z"
-        op = rng.choice(["place", "place", "checkout", "return", "void", "amend"])
-        scans = [r for r in sent if r["event_type"] == "gtin"]
-        if op in ("void", "amend") and scans:
-            target = rng.choice(scans)["event_id"]
-            row = dev.event(event_type="correction", value=target, command_context=op, datetime_utc=at,
-                            location_context=rng.choice(shelves) if op == "amend" else "")
+        op = rng.choice(["place", "place", "checkout", "return", "void", "void", "amend"])
+        notes = "qty=2" if op in ("checkout", "return") and rng.random() < 0.3 else ""
+        if op in ("void", "amend") and sent:
+            pool = sent if op == "void" else [r for r in sent if r["event_type"] == "gtin"]
+            if not pool:
+                continue
+            row = dev.event(event_type="correction", value=rng.choice(pool)["event_id"], command_context=op,
+                            datetime_utc=at, location_context=rng.choice(shelves) if op == "amend" else "")
         elif op in ("checkout", "return"):
-            row = dev.event(value=rng.choice(labels), command_context=op, datetime_utc=at)
+            row = dev.event(value=rng.choice(labels), command_context=op, datetime_utc=at, notes=notes)
         else:
             row = dev.event(value=rng.choice(labels), location_context=rng.choice(shelves),
                             command_context="place", datetime_utc=at)
         sent.append(row)
-        if rng.random() < 0.5:
-            await dev.push([row])
+        if rng.random() < 0.3:
+            await asyncio.gather(dev.push([row]), cloud_write())
         else:
             await dev.push([row])
+        if rng.random() < 0.2:
+            rid = lab.one("SELECT id FROM ledger_review WHERE status = 'open' ORDER BY random() LIMIT 1")
+            if rid is not None:
+                await client.post(f"/api/v1/ledger/cloud/review/{rid}/dismiss", json={"void": True}, headers=admin)
+        if rng.random() < 0.3:
             await lab.run(li.ingest, dry_run=False)
     await lab.run(li.ingest, dry_run=False)
     replay_matches_stock(lab, ["PR-ZEBRA170-001", "WC-WALKIE-001"])
@@ -1246,3 +1287,301 @@ async def test_random_sequences_never_drift_or_go_negative(lab, client, seed):
     assert all(r["event_id"] in rec for r in sent)
     assert lab.one("SELECT count(*) FROM inventory_events") == lab.one(
         "SELECT count(DISTINCT event_id) FROM inventory_events")
+
+
+# -- second review: each test failed before its fix ---------------------------------------------
+
+async def test_r2_1_a_cloud_write_that_read_before_an_ingest_never_overwrites_it(lab, client):
+    """Two sessions through the real service path: the cloud request read F1=3 before the ingest committed."""
+    from app.models.user import User
+    from app.repositories.transaction_repo import StockLevelRepository
+    from app.schemas.transaction import StockOutRequest
+    from app.services.inventory_service import InventoryService
+    await set_mode(client, lab, "on")
+    walkie, f1 = lab.ids["WC-WALKIE-001"], lab.ids["F1"]
+    async with lab.make() as cloud, cloud.begin():
+        uid = (await cloud.execute(sa.select(User.id).where(User.username == "lab-manager"))).scalar_one()
+        seen = await StockLevelRepository(cloud).get_by_item_location(walkie, f1)
+        assert seen is not None and seen.quantity == 3
+        # Meanwhile a phone's placement is ingested and committed: F1 3 -> 2, A1 0 -> 1.
+        phone = await Device(client, lab, "PHONE1").register()
+        await phone.push([phone.event(value=WALKIE, location_context="LOC-A1", command_context="place")])
+        assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(2), "A1": Decimal(1)}
+        await InventoryService(cloud).stock_out(StockOutRequest(item_id=walkie, location_id=f1,
+                                                                quantity=Decimal(1)), uid, ["admin"])
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(1), "A1": Decimal(1)}
+    replay_matches_stock(lab, ["WC-WALKIE-001"])
+
+
+async def test_r2_1_a_transfer_checks_its_source_against_the_locked_row(lab, client):
+    from fastapi import HTTPException
+
+    from app.models.user import User
+    from app.repositories.transaction_repo import StockLevelRepository
+    from app.schemas.transaction import TransferRequest
+    from app.services.inventory_service import InventoryService
+    await set_mode(client, lab, "on")
+    zebra, d2 = lab.ids["PR-ZEBRA170-001"], lab.ids["D2"]
+    async with lab.make() as cloud, cloud.begin():
+        uid = (await cloud.execute(sa.select(User.id).where(User.username == "lab-manager"))).scalar_one()
+        await StockLevelRepository(cloud).get_by_item_location(zebra, d2)        # read D2=1 early
+        phone = await Device(client, lab, "PHONE1").register()
+        await phone.push([phone.event(value=ZEBRA, command_context="checkout")])   # D2 1 -> 0
+        with pytest.raises(HTTPException) as refused:
+            await InventoryService(cloud).transfer(TransferRequest(
+                item_id=zebra, from_location_id=d2, to_location_id=lab.ids["A1"], quantity=Decimal(1)), uid)
+        assert refused.value.status_code == 409
+    assert lab.stock("PR-ZEBRA170-001") == {}
+    replay_matches_stock(lab, ["PR-ZEBRA170-001"])
+
+
+async def test_r2_2_an_amend_cannot_bring_back_a_row_dismissed_with_void(lab, client):
+    await set_mode(client, lab, "on")
+    admin = jwt(lab, "lab-admin", True)
+    phone = await Device(client, lab, "PHONE1").register()
+    row = phone.event(value=WALKIE, location_context="LOC-BACK-A1", command_context="place")
+    await phone.push([row])
+    rid = lab.one("SELECT id FROM ledger_review WHERE status = 'open'")
+    assert (await client.post(f"/api/v1/ledger/cloud/review/{rid}/dismiss", json={"void": True},
+                              headers=admin)).status_code == 200
+    for kind, extra in (("correction", {"command_context": "amend", "location_context": "LOC-B1"}),
+                        ("confirmation", {"location_context": "LOC-B1"})):
+        await phone.push([phone.event(event_type=kind, value=row["event_id"], datetime_utc="2026-12-06T10:05:00Z",
+                                      **extra)])
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(3)}
+    assert ingest_records(lab)[row["event_id"]][0] == "voided"
+
+
+async def test_r2_3_a_void_of_a_void_restores_the_scan_as_every_device_does(lab, client):
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    x = phone.event(value=WALKIE, location_context="LOC-A1", command_context="place")
+    await phone.push([x])
+    v1 = phone.event(event_type="correction", value=x["event_id"], command_context="void",
+                     datetime_utc="2026-12-06T10:01:00Z")
+    await phone.push([v1])
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(3)}
+    v2 = phone.event(event_type="correction", value=v1["event_id"], command_context="void",
+                     datetime_utc="2026-12-06T10:02:00Z")
+    await phone.push([v2])
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(2), "A1": Decimal(1)}
+    assert ingest_records(lab)[x["event_id"]][0] == "applied"
+    # X counts again, so a later amend moves it and a later void undoes it.
+    await phone.push([phone.event(event_type="correction", value=x["event_id"], command_context="amend",
+                                  location_context="LOC-B1", datetime_utc="2026-12-06T10:03:00Z")])
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(2), "B1": Decimal(1)}
+    await phone.push([phone.event(event_type="correction", value=x["event_id"], command_context="void",
+                                  datetime_utc="2026-12-06T10:04:00Z")])
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(3)}
+    replay_matches_stock(lab, ["WC-WALKIE-001"])
+
+
+async def test_r2_3_a_void_of_a_void_of_a_void_undoes_the_scan_again(lab, client):
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    x = phone.event(value=WALKIE, location_context="LOC-A1", command_context="place")
+    v1 = phone.event(event_type="correction", value=x["event_id"], command_context="void",
+                     datetime_utc="2026-12-06T10:01:00Z")
+    v2 = phone.event(event_type="correction", value=v1["event_id"], command_context="void",
+                     datetime_utc="2026-12-06T10:02:00Z")
+    v3 = phone.event(event_type="correction", value=v2["event_id"], command_context="void",
+                     datetime_utc="2026-12-06T10:03:00Z")
+    for r in (x, v1, v2, v3):
+        await phone.push([r])
+    from app.services.ledger_view import voided_ids
+    assert voided_ids([x, v1, v2, v3]) == {x["event_id"], v2["event_id"]}       # what every device derives
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(3)}
+    assert ingest_records(lab)[x["event_id"]][0] == "reversed"
+    replay_matches_stock(lab, ["WC-WALKIE-001"])
+
+
+async def test_r2_4_partial_returns_bring_back_every_unit_and_a_void_only_the_rest(lab, client):
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    out = phone.event(value=HDD, command_context="checkout", notes="qty=2")
+    r1 = phone.event(value=HDD, command_context="return", notes="qty=1", datetime_utc="2026-12-06T10:01:00Z")
+    r2 = phone.event(value=HDD, command_context="return", notes="qty=1", datetime_utc="2026-12-06T10:02:00Z")
+    await phone.push([out, r1, r2])
+    assert lab.stock("IT-STO-HDD-001") == {"A1": Decimal(2)}
+    # Check out 2, return 1, void the check-out: the unit still out comes back, the returned one is not doubled.
+    out2 = phone.event(value=HDD, command_context="checkout", notes="qty=2", datetime_utc="2026-12-06T10:03:00Z")
+    r3 = phone.event(value=HDD, command_context="return", notes="qty=1", datetime_utc="2026-12-06T10:04:00Z")
+    await phone.push([out2, r3])
+    assert lab.stock("IT-STO-HDD-001") == {"A1": Decimal(1)}
+    await phone.push([phone.event(event_type="correction", value=out2["event_id"], command_context="void",
+                                  datetime_utc="2026-12-06T10:05:00Z")])
+    assert lab.stock("IT-STO-HDD-001") == {"A1": Decimal(2)}
+    replay_matches_stock(lab, ["IT-STO-HDD-001"])
+
+
+async def test_r2_5_a_transient_database_error_is_retried_not_held(lab, client, monkeypatch):
+    from sqlalchemy.exc import DBAPIError
+
+    class Deadlock(Exception):
+        sqlstate = "40P01"
+
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    row = phone.event(value=WALKIE, location_context="LOC-A1", command_context="place")
+    await phone.push([])                                   # registered; nothing to ingest yet
+    real = li._Ingester.handle
+    calls = {"n": 0}
+
+    async def flaky(self, ref, data):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise DBAPIError("UPDATE stock_levels ...", {}, Deadlock("deadlock detected"))
+        return await real(self, ref, data)
+
+    monkeypatch.setattr(li._Ingester, "handle", flaky)
+    await phone.push([row])                                # the request-triggered run hits the deadlock
+    assert row["event_id"] not in ingest_records(lab)       # not held as malformed
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(3)}
+    with pytest.raises(li.TransientIngestError):
+        calls["n"] = 0
+        await lab.run(li.ingest, dry_run=False)
+    await lab.run(li.ingest, dry_run=False)                # the next run takes the same row
+    assert ingest_records(lab)[row["event_id"]][0] == "applied"
+
+
+async def test_r2_6_bad_json_a_failing_race_check_and_a_failing_delivery_never_undo_a_run(lab, client, monkeypatch):
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    lab.exec("""INSERT INTO ledger_rows (event_id, device_id, kind, row_json)
+                VALUES ('PHONE1-000090', 'PHONE1', 'log', '"not an object"')""")
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("race check exploded")
+
+    async def undeliverable(*_a, **_k):
+        raise RuntimeError("relay unavailable")
+
+    monkeypatch.setattr(li, "_check_cloud_races", broken)
+    monkeypatch.setattr(li.pub, "deliver", undeliverable)
+    good = phone.event(value=WALKIE, location_context="LOC-A1", command_context="place")
+    await phone.push([good])
+    rec = ingest_records(lab)
+    assert rec["PHONE1-000090"][0] == "held"
+    assert rec[good["event_id"]][0] == "applied"
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(2), "A1": Decimal(1)}
+
+
+async def test_r2_7_switching_on_again_asks_about_the_scans_that_waited(lab, client):
+    admin = jwt(lab, "lab-admin", True)
+    phone = await Device(client, lab, "PHONE1").register()
+    await set_mode(client, lab, "on")
+    await set_mode(client, lab, "off")
+    waited = phone.event(value=ZEBRA, location_context="LOC-A1", command_context="place")
+    await phone.push([waited])
+    state = (await client.get("/api/v1/ledger/cloud/ingest", headers=admin)).json()
+    assert state["history_rows"] == 1
+    r = await client.put("/api/v1/ledger/cloud/ingest", json={"mode": "on"}, headers=admin)
+    assert r.status_code == 409 and "waiting" in r.json()["detail"]
+    assert (await set_mode(client, lab, "on", include_history=False)).status_code == 200
+    await lab.run(li.ingest, dry_run=False)
+    assert waited["event_id"] not in ingest_records(lab)
+    assert lab.stock("PR-ZEBRA170-001") == {"D2": Decimal(1)}
+    await set_mode(client, lab, "off")
+    later = phone.event(value=ZEBRA, location_context="LOC-B1", command_context="place",
+                        datetime_utc="2026-12-06T11:00:00Z")
+    await phone.push([later])
+    assert (await set_mode(client, lab, "on", include_history=True)).status_code == 200
+    await lab.run(li.ingest, dry_run=False)
+    assert lab.stock("PR-ZEBRA170-001") == {"B1": Decimal(1)}
+
+
+async def _new_items(lab: Lab, n: int) -> list[str]:
+    """Real items with no stock anywhere, labelled VOIDCHAIN-<k>."""
+    labels = []
+    for k in range(n):
+        label = f"VOIDCHAIN-{k}"
+        with lab.engine.begin() as c:
+            iid = c.execute(sa.text("""INSERT INTO items (sku, name, unit, unit_cost, sale_price, reorder_level,
+                    reorder_qty, lead_days, is_active, is_serialized) VALUES (:s, :s, 'pcs', 0, 0, 0, 0, 7, true, false)
+                    RETURNING id"""), {"s": label}).scalar_one()
+            c.execute(sa.text("""INSERT INTO item_barcodes (item_id, barcode_type, barcode_value, is_primary,
+                    label_printed) VALUES (:i, 'code128', :v, true, false)"""), {"i": iid, "v": label})
+        lab.ids[label] = iid
+        labels.append(label)
+    return labels
+
+
+@pytest.mark.parametrize("seed", range(int(os.getenv("LEDGER_PROPERTY_SEEDS", "12"))))
+async def test_void_chains_follow_the_corrections_rule_every_device_uses(lab, client, seed):
+    """Random voids, voids of voids and amends, against core/corrections.ts's rule (ledger_view.voided_ids).
+
+    Each item is placed once from nowhere, so its stock is 1 exactly when its
+    scan counts: not voided (newest void first, a voided void voids nothing).
+    """
+    import random
+    rng = random.Random(seed)
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    labels = await _new_items(lab, 4)
+    rows: list[dict[str, str]] = []
+    for i, label in enumerate(labels):
+        rows.append(phone.event(value=label, location_context="LOC-A1", command_context="place",
+                                datetime_utc=f"2026-12-06T10:00:{i:02d}Z"))
+    await phone.push(rows)
+    t = 60
+    for _ in range(10):
+        t += 30
+        target = rng.choice(rows)["event_id"]
+        rows.append(phone.event(event_type="correction", value=target, command_context="void",
+                                datetime_utc=f"2026-12-06T10:{t // 60:02d}:{t % 60:02d}Z"))
+        await phone.push([rows[-1]])
+    from app.services.ledger_view import voided_ids
+    voided = voided_ids(rows)
+    for scan, label in zip(rows[:4], labels, strict=True):
+        expected = Decimal(0) if scan["event_id"] in voided else Decimal(1)
+        assert sum(lab.stock(label).values(), Decimal(0)) == expected, (seed, label, scan["event_id"])
+    replay_matches_stock(lab, labels)
+
+
+def test_r2_the_migration_gives_up_on_a_held_lock_instead_of_stalling_requests() -> None:
+    """A busy items table makes the 018 upgrade fail after lock_timeout, never queue behind it."""
+    import threading
+    import time
+
+    from alembic import command
+    from alembic.config import Config
+    name = f"twoway_lock_{uuid.uuid4().hex[:8]}"
+    server = _server()
+    with server.connect() as c:
+        c.execute(sa.text(f'CREATE DATABASE "{name}"'))
+    engine = sa.create_engine(make_url(PG_URL).set(database=name), poolclass=NullPool)
+    try:
+        def migrate(to: str) -> None:
+            with engine.connect() as conn:
+                cfg = Config(str(BACKEND / "alembic.ini"))
+                cfg.set_main_option("script_location", str(BACKEND / "migrations"))
+                cfg.attributes["connection"] = conn
+                command.upgrade(cfg, to)
+        migrate("017_ledger_outbox")
+        release, locked = threading.Event(), threading.Event()
+
+        def reader() -> None:
+            with engine.connect() as c:
+                tx = c.begin()
+                c.execute(sa.text("SELECT count(*) FROM items"))          # ACCESS SHARE until it ends
+                locked.set()
+                release.wait(30)
+                tx.rollback()
+
+        t = threading.Thread(target=reader)
+        t.start()
+        assert locked.wait(10)
+        began = time.monotonic()
+        try:
+            with pytest.raises(sa.exc.OperationalError, match="lock timeout"):
+                migrate("head")
+        finally:
+            release.set()
+            t.join(10)
+        assert time.monotonic() - began < 20
+        migrate("head")                                    # nothing half-done: it simply runs again
+    finally:
+        engine.dispose()
+        with server.connect() as c:
+            c.execute(sa.text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        server.dispose()

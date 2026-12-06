@@ -16,12 +16,24 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app.api.v1.ledger_relay import Principal, PrincipalDep, _limit, _require_admin, pull_limiter
+from app.api.v1.ledger_relay import (
+    Principal,
+    PrincipalDep,
+    _limit,
+    _require_admin,
+    pull_limiter,
+)
 from app.core.database import DbSession
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.models.user import User
 from app.services import ledger_ingest, ledger_view
-from app.services.ledger_ingest import IngestForcedOff, Mode, ReviewError
+from app.services.ledger_ingest import (
+    HistoryChoiceRequired,
+    IngestForcedOff,
+    Mode,
+    ReviewError,
+    TransientIngestError,
+)
 
 router = APIRouter(prefix="/ledger", tags=["ledger two-way sync"])
 
@@ -71,8 +83,9 @@ class IngestStateOut(BaseModel):
 
 class SetMode(BaseModel):
     mode: Mode
-    # Only for the first switch to On: also apply the rows the relay already holds.
-    include_history: bool = False
+    # When switching On with rows waiting: True applies them, False skips them.
+    # Required in that case (409 otherwise); ignored otherwise.
+    include_history: bool | None = None
 
 
 class RunIngest(BaseModel):
@@ -114,7 +127,7 @@ async def put_ingest(body: SetMode, principal: PrincipalDep, session: DbSession)
     _limit(admin_limiter, f"user:{user.id}")
     try:
         state = await ledger_ingest.set_mode(session, body.mode, user, include_history=body.include_history)
-    except IngestForcedOff as exc:
+    except (IngestForcedOff, HistoryChoiceRequired) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return _state_out(state)
 
@@ -128,6 +141,8 @@ async def run_ingest(body: RunIngest, principal: PrincipalDep, session: DbSessio
         report = await ledger_ingest.run_now(session, dry_run=body.dry_run, user=user)
     except (IngestForcedOff, ReviewError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except TransientIngestError as exc:
+        raise HTTPException(status_code=503, detail=f"the database asked to retry: {exc}") from exc
     return IngestReportOut(**report.as_dict())
 
 
@@ -150,6 +165,8 @@ async def _review_action(principal: Principal,
         return await action(user)
     except (ReviewError, IngestForcedOff) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except TransientIngestError as exc:
+        raise HTTPException(status_code=503, detail=f"the database asked to retry: {exc}") from exc
 
 
 @router.post("/cloud/review/{review_id}/resolve")

@@ -44,8 +44,16 @@ depends_on: Union[str, Sequence[str], None] = None
 INGESTING = "coalesce(current_setting('ledger.ingesting', true), '') = 'on'"
 
 
+# Deploy guard: no step may wait long for a lock a busy request holds. Cloud
+# Run runs the migration as the new revision starts; a lock wait past this
+# fails the deploy (and rolls the migration back) rather than stall requests.
+LOCK_TIMEOUT = "5s"
+STATEMENT_TIMEOUT = "60s"
+
+
 def upgrade() -> None:
-    op.add_column("items", sa.Column("ledger_origin", sa.String(length=40), nullable=True))
+    op.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
+    op.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
 
     op.create_table(
         "ledger_settings",
@@ -117,7 +125,8 @@ def upgrade() -> None:
     )
     op.execute("CREATE INDEX ix_ledger_ingest_item_time ON ledger_ingest (item_id, occurred_at)")
     op.execute("CREATE INDEX ix_ledger_ingest_held ON ledger_ingest (processed_at) WHERE outcome = 'held'")
-    op.execute("CREATE UNIQUE INDEX uq_ledger_ingest_returns ON ledger_ingest (returns_event_id) "
+    # A check-out is open while its applied returns add up to less than it took.
+    op.execute("CREATE INDEX ix_ledger_ingest_returns ON ledger_ingest (returns_event_id) "
                "WHERE returns_event_id IS NOT NULL AND outcome = 'applied'")
     # Every inventory event undone by a void or a conflict resolution, once:
     # the primary key is what stops a second void from undoing it again.
@@ -164,6 +173,9 @@ def upgrade() -> None:
             AFTER UPDATE OF name ON categories
             FOR EACH ROW EXECUTE FUNCTION ledger_outbox_category()
     """)
+    # Last, and brief: adding a nullable column takes ACCESS EXCLUSIVE on
+    # items for a catalog change only (no rewrite), after every other step.
+    op.add_column("items", sa.Column("ledger_origin", sa.String(length=40), nullable=True))
 
 
 def _install_functions(two_way: bool) -> None:
@@ -272,6 +284,8 @@ def _install_functions(two_way: bool) -> None:
 
 
 def downgrade() -> None:
+    op.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
+    op.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
     op.execute("DROP TRIGGER IF EXISTS trg_ledger_outbox_category ON categories")
     op.execute("DROP TRIGGER IF EXISTS trg_ledger_outbox_stock ON stock_levels")
     op.execute("DROP FUNCTION IF EXISTS ledger_outbox_category()")

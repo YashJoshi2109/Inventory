@@ -38,8 +38,9 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Mapping
 
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -79,6 +80,7 @@ from app.services.ledger_mapping import (
     plan_move,
     plan_reversal,
 )
+from app.services.ledger_view import voided_ids
 
 log = logging.getLogger(__name__)
 
@@ -117,6 +119,10 @@ ENV_DEFAULTS = {"false": Mode.OFF, "dry_run": Mode.DRY_RUN, "true": Mode.ON, FOR
 
 class IngestForcedOff(Exception):
     """The deployment's LEDGER_INGEST_ENABLED=force-off keeps ingest off."""
+
+
+class HistoryChoiceRequired(Exception):
+    """Switching On with rows waiting needs the admin to say whether to apply them."""
 
 
 class ReviewError(Exception):
@@ -183,7 +189,8 @@ async def ingest_state(session: AsyncSession) -> IngestState:
                (SELECT count(*) FROM ledger_ingest WHERE outcome = 'held')
     """))).one()
     started = await _cursor(session) is not None
-    history = 0 if started or await pub.cloud_device(session) is None else await pending_rows(session)
+    # Rows the next switch to On would have to decide about.
+    history = 0 if mode is Mode.ON or await pub.cloud_device(session) is None else await pending_rows(session)
     return IngestState(
         mode=mode, forced_off=env == FORCE_OFF, env_default=env,
         changed_by=who, changed_at=stored.changed_at if stored else None,
@@ -193,27 +200,37 @@ async def ingest_state(session: AsyncSession) -> IngestState:
     )
 
 
-async def set_mode(session: AsyncSession, mode: Mode, user: User, *, include_history: bool = False) -> IngestState:
+async def set_mode(session: AsyncSession, mode: Mode, user: User, *,
+                   include_history: bool | None = None) -> IngestState:
     """The admin switch. Every change is written to the audit log with before and after.
 
-    The first time it is switched On, it starts from the rows that arrive after
-    that moment, unless ``include_history`` asks for every row the relay
-    already holds to be applied too (a dry run shows what those would do).
+    Whenever it is switched On from Off or Dry run while device rows are
+    waiting (all of them before the first time; those pushed while it was off
+    after that), the admin must choose: ``include_history`` True applies them,
+    False skips them and starts from the next row. Asked for nothing, it
+    refuses rather than apply a backlog nobody chose to apply.
     """
     before = await ingest_state(session)
     if before.forced_off and mode is not Mode.OFF:
         raise IngestForcedOff("LEDGER_INGEST_ENABLED=force-off on this deployment keeps ledger ingest off")
     cloud = await pub.cloud_device(session)
-    if mode is Mode.ON and not before.started and cloud is not None:
-        start = 0 if include_history else await _relay_head(session, cloud.device_id)
-        await _put(session, KEY_CURSOR, {"relay_id": start}, user.id)
+    turning_on = mode is Mode.ON and before.mode is not Mode.ON and cloud is not None
+    if turning_on and cloud is not None:
+        waiting = await pending_rows(session)
+        if waiting and include_history is None:
+            raise HistoryChoiceRequired(
+                f"{waiting} scan(s) are waiting in the relay; choose whether to apply them (include_history)")
+        if not include_history:
+            await _put(session, KEY_CURSOR, {"relay_id": await _relay_head(session, cloud.device_id)}, user.id)
+        elif not before.started:
+            await _put(session, KEY_CURSOR, {"relay_id": 0}, user.id)
     await _put(session, KEY_MODE, {"mode": mode.value}, user.id)
     session.add(AuditLog(
         actor_id=user.id, actor_username=user.username, action="ledger.ingest_mode",
         resource_type="ledger_settings", resource_id=KEY_MODE,
         before_snapshot=json.dumps({"mode": before.mode.value}),
-        after_snapshot=json.dumps({"mode": mode.value, "include_history": include_history}
-                                  if mode is Mode.ON and not before.started else {"mode": mode.value}),
+        after_snapshot=json.dumps({"mode": mode.value, "include_history": bool(include_history)}
+                                  if turning_on else {"mode": mode.value}),
     ))
     await session.flush()
     log.info("ledger ingest mode %s -> %s by user %s", before.mode.value, mode.value, user.id)
@@ -349,21 +366,37 @@ class _Ingester:
         return None
 
     async def stock_of(self, item_id: int) -> dict[int, Decimal]:
-        """The item's balances, locked until the transaction ends, so a cloud write cannot slip between."""
-        return {loc: Decimal(n) for loc, n in (await self.s.execute(text(
-            "SELECT location_id, quantity FROM stock_levels WHERE item_id = :i ORDER BY id FOR UPDATE"),
-            {"i": item_id})).all()}
+        """The item's balances, locked in the order every writer locks them (StockLevelRepository.lock_item)."""
+        return await self.stock.lock_item(item_id)
+
+    async def returned_of(self, checkout_event_id: str) -> Decimal:
+        """Units the applied returns of one check-out have brought back so far."""
+        return Decimal((await self.s.execute(text("""
+            SELECT coalesce(sum(quantity), 0) FROM ledger_ingest
+             WHERE returns_event_id = :e AND outcome = 'applied'"""), {"e": checkout_event_id})).scalar_one())
 
     async def open_checkout(self, item_id: int) -> OpenCheckout | None:
-        """The item's latest check-out (a stock-out with a borrower) not yet returned or undone."""
+        """The item's latest check-out (a stock-out with a borrower) with units still out, not undone.
+
+        ``quantity`` is what is still out: a check-out of 2 with one unit
+        returned stays open for the other.
+        """
         row = (await self.s.execute(text("""
-            SELECT e.event_id, e.from_location_id, e.quantity FROM inventory_events e
+            SELECT e.event_id, e.from_location_id, e.quantity - coalesce(
+                     (SELECT sum(g.quantity) FROM ledger_ingest g
+                       WHERE g.returns_event_id = e.event_id AND g.outcome = 'applied'), 0) AS still_out
+              FROM inventory_events e
              WHERE e.item_id = :i AND e.event_kind = 'STOCK_OUT' AND e.borrower IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM ledger_reversals r WHERE r.target_event_id = e.event_id)
-               AND NOT EXISTS (SELECT 1 FROM ledger_ingest g
-                                WHERE g.returns_event_id = e.event_id AND g.outcome = 'applied')
-             ORDER BY e.id DESC LIMIT 1"""), {"i": item_id})).one_or_none()
-        return None if row is None else OpenCheckout(row[0], row[1], Decimal(row[2]))
+             ORDER BY e.id DESC"""), {"i": item_id})).all()
+        for event_id, loc, still_out in row:
+            if Decimal(still_out) > 0:
+                return OpenCheckout(event_id, loc, Decimal(still_out))
+        return None
+
+    async def is_undone(self, target: str) -> bool:
+        return (await self.s.execute(select(LedgerReversal.target_event_id).where(
+            LedgerReversal.target_event_id == target))).scalar_one_or_none() is not None
 
     async def claim_reversal(self, target: str, by: str) -> bool:
         """Mark ``target`` undone by ``by``; False when something already undid it."""
@@ -650,51 +683,140 @@ class _Ingester:
                      last_event_pk=members[-1][1].id)
 
     async def void(self, ref: RowRef, intent: Intent) -> None:
-        target = await self.target_record(intent.target)
+        """Bring what a void decides about into line with the corrections rule every device uses.
+
+        core/corrections.ts reads voids newest first: a voided void voids
+        nothing, and a row is voided while any void of it still counts. The
+        cloud does not track that incrementally; it follows the void (and any
+        voids of voids) down to the row whose stock it decides about, computes
+        whether every device now treats that row as voided, and undoes it or
+        brings it back to match, under this void's own id.
+        """
+        root = await self.root_of(intent.target)
+        if root is None:
+            await self.record(ref, "held", WAITING_FOR_TARGET, intent=intent)
+            return
+        desired = root in await self.voided_now()
+        undone = await self.is_undone(root)
+        if desired == undone:
+            await self.record(ref, "noop", f"{root} is already {'voided' if undone else 'counted'} as every "
+                              "device derives it", intent=intent)
+            return
+        if desired:
+            await self.undo(ref, intent, root)
+        else:
+            await self.redo(ref, intent, root)
+
+    async def root_of(self, target: str) -> str | None:
+        """Follow voids of voids down to the row they decide about; None while a link has not arrived."""
+        seen: set[str] = set()
+        while target not in seen:
+            seen.add(target)
+            raw = (await self.s.execute(select(LedgerRow.row_json).where(LedgerRow.event_id == target))
+                   ).scalar_one_or_none()
+            if raw is None:
+                return target if await self.applied_event(target) is not None else None
+            row = json.loads(raw)
+            if row.get("event_type") != "correction" or row.get("command_context") != Verb.VOID.value:
+                return target
+            target = (row.get("value") or "").strip()
+        return None                                  # a cycle of voids decides nothing
+
+    async def voided_now(self) -> set[str]:
+        """The rows every device treats as voided: every void in the relay and every one the cloud owes it."""
+        rows = [json.loads(r) for (r,) in (await self.s.execute(text("""
+            SELECT row_json FROM ledger_rows
+             WHERE kind = 'log' AND (row_json::jsonb) ->> 'event_type' = 'correction'"""))).all()]
+        for (snap,) in (await self.s.execute(text(
+                "SELECT snapshot FROM ledger_outbox WHERE op = 'raw' AND published_at IS NULL"))).all():
+            rows.append(json.loads(snap)["row"])
+        return voided_ids(rows)
+
+    async def undo(self, ref: RowRef, intent: Intent, root: str) -> None:
+        target = await self.target_record(root)
         if target is None:
-            cloud_ev = await self.applied_event(intent.target)
+            cloud_ev = await self.applied_event(root)
             if cloud_ev is None:
-                relay = (await self.s.execute(select(LedgerRow.device_id).where(
-                    LedgerRow.event_id == intent.target))).scalar_one_or_none()
-                if relay == self.cloud:
-                    await self.record(ref, "skipped", "voids a cloud row that moved no stock", intent=intent)
-                else:
-                    await self.record(ref, "held", WAITING_FOR_TARGET, intent=intent)
+                await self.record(ref, "held", WAITING_FOR_TARGET, intent=intent)
                 return
-            await self.reverse(ref, intent, intent.target, cloud_ev.item_id,
+            await self.reverse(ref, intent, root, cloud_ev.item_id,
                                Applied(cloud_ev.event_kind, cloud_ev.quantity, cloud_ev.from_location_id,
                                        cloud_ev.to_location_id))
             return
-        chain = await self.chain(intent.target)
+        chain = await self.chain(root)
         if chain is not None:
             if not chain.placed:
-                await self.record(ref, "noop", f"{intent.target} was already un-placed by an amend", intent=intent)
-            elif await self.reverse(ref, intent, intent.target, chain.item_id, chain.net):
+                await self.claim_reversal(root, ref.event_id)
+                await self.record(ref, "noop", f"{root} was already un-placed by an amend", intent=intent)
+            elif await self.reverse(ref, intent, root, chain.item_id, chain.net):
                 target.outcome, target.reason = "reversed", f"voided by {ref.event_id}"
             return
+        await self.claim_reversal(root, ref.event_id)
         if target.outcome == "held":
             target.outcome, target.reason = "voided", f"voided by {ref.event_id} before it was applied"
-            await self.record(ref, "noop", f"{intent.target} had not been applied", intent=intent)
+            await self.record(ref, "noop", f"{root} had not been applied", intent=intent)
             if target.review_id is not None:
                 await self.close_if_settled(target.review_id, f"voided by {ref.event_id}")
             return
-        await self.record(ref, "noop", f"{intent.target} was {target.outcome}: nothing to undo", intent=intent)
+        await self.record(ref, "noop", f"{root} was {target.outcome}: nothing to undo", intent=intent)
+
+    async def redo(self, ref: RowRef, intent: Intent, root: str) -> None:
+        """``root`` counts again (the void that undid it was voided): take the undo back, under this void's id."""
+        undoer = (await self.s.execute(select(LedgerReversal.reversal_event_id).where(
+            LedgerReversal.target_event_id == root))).scalar_one()
+        target = await self.target_record(root)
+        undo_ev = await self.applied_event(undoer)
+        if undo_ev is not None and undo_ev.item_id is not None:
+            item = (await self.s.execute(select(Item).where(Item.id == undo_ev.item_id))).scalar_one()
+            plan = plan_reversal(Applied(undo_ev.event_kind, undo_ev.quantity, undo_ev.from_location_id,
+                                         undo_ev.to_location_id), await self.stock_of(item.id))
+            if isinstance(plan, Hold):
+                await self.hold(ref, intent, plan, item.id)
+                return
+            if isinstance(plan, Move):
+                env = self.envelope(ref)
+                if isinstance(env, Hold):
+                    await self.hold(ref, intent, env, item.id)
+                    return
+                await self.write(plan, item, event_id=ref.event_id, device_id=env[0], seq=env[1], at=intent.at,
+                                 user=intent.user, source=LEDGER_SOURCE,
+                                 note=f"from ledger device {ref.device_id}: {root} counts again")
+                await self.record(ref, "applied", f"{root} counts again", intent=intent, item_id=item.id,
+                                  pg_event_id=ref.event_id, quantity=plan.quantity)
+            else:
+                await self.record(ref, "noop", f"{root} counts again; its undo moved nothing", intent=intent)
+        await self.s.execute(delete(LedgerReversal).where(LedgerReversal.target_event_id == root))
+        why = f"counts again: {ref.event_id} voided the void that undid it"
+        if target is None:
+            if undo_ev is None:
+                await self.record(ref, "noop", why, intent=intent)
+            return
+        if target.outcome == "reversed":
+            target.outcome, target.reason = "applied", why
+        elif target.outcome == "voided":
+            target.outcome, target.reason, target.review_id = "held", why, None
+            raw = (await self.s.execute(select(LedgerRow.row_json).where(LedgerRow.id == target.relay_id))
+                   ).scalar_one()
+            await self.handle(RowRef(target.relay_id, target.event_id, target.device_id, target.kind), json.loads(raw))
+        if undo_ev is None:
+            await self.record(ref, "noop", why, intent=intent)
 
     async def reverse(self, ref: RowRef, intent: Intent, target: str, item_id: int, applied: Applied) -> bool:
         """Undo ``applied`` under the void's id, once: a second void of the same target is a no-op."""
-        if (await self.s.get(LedgerReversal, target)) is not None:
+        if await self.is_undone(target):
             await self.record(ref, "noop", f"{target} was already undone", intent=intent, item_id=item_id)
             return False
         item = (await self.s.execute(select(Item).where(Item.id == item_id))).scalar_one()
-        returned = (await self.s.execute(select(LedgerIngest.event_id).where(
-            LedgerIngest.returns_event_id == target, LedgerIngest.outcome == "applied"))).scalar_one_or_none()
-        if returned is not None:
-            # The loan came back (``returned``): undoing the check-out as well
-            # would put its units on the shelf twice.
-            await self.claim_reversal(target, ref.event_id)
-            await self.record(ref, "noop", f"{target} was returned by {returned}: its units are already back",
-                              intent=intent, item_id=item.id)
-            return True
+        back = await self.returned_of(target)
+        if back > 0:
+            # Returned units are already on a shelf: undoing the check-out
+            # puts back only what is still out, never a unit twice.
+            if back >= applied.quantity:
+                await self.claim_reversal(target, ref.event_id)
+                await self.record(ref, "noop", f"every unit of {target} was returned: they are already back",
+                                  intent=intent, item_id=item.id)
+                return True
+            applied = Applied(applied.kind, applied.quantity - back, applied.from_location, applied.to_location)
         plan = plan_reversal(applied, await self.stock_of(item.id))
         if isinstance(plan, Hold):
             await self.hold(ref, intent, plan, item.id)
@@ -723,7 +845,7 @@ class _Ingester:
         if target is None:
             await self.record(ref, "held", WAITING_FOR_TARGET, intent=intent)
             return
-        if target.outcome in ("reversed", "voided") or (await self.s.get(LedgerReversal, intent.target)) is not None:
+        if target.outcome in ("reversed", "voided") or await self.is_undone(intent.target):
             await self.record(ref, "noop", f"{intent.target} was voided: nothing to amend", intent=intent)
             return
         chain = await self.chain(intent.target)
@@ -987,18 +1109,47 @@ async def has_work(session: AsyncSession) -> bool:
     """), {"c": await _cursor(session) or 0, "d": cloud, "kinds": list(AUTO_RETRY_KINDS)})).scalar_one())
 
 
-async def _handle_one(ing: _Ingester, ref: RowRef, row: Mapping[str, str]) -> None:
-    """One row in a savepoint. Whatever goes wrong with it is held for review with its cause.
+# SQLSTATEs that say "try again", not "this row is wrong": serialization
+# failure, deadlock, lock not available, statement or lock timeout, and the
+# connection-exception class.
+TRANSIENT_SQLSTATES = frozenset({"40001", "40P01", "55P03", "57014"})
+TRANSIENT_SQLSTATE_CLASSES = ("08",)
+
+
+class TransientIngestError(Exception):
+    """The database asked for a retry. The run stops; the next one takes the same rows."""
+
+
+def is_transient(exc: BaseException) -> bool:
+    if isinstance(exc, DBAPIError):
+        if exc.connection_invalidated:
+            return True
+        code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None) or ""
+        return code in TRANSIENT_SQLSTATES or code.startswith(TRANSIENT_SQLSTATE_CLASSES)
+    return isinstance(exc, (ConnectionError, TimeoutError))
+
+
+async def _handle_one(ing: _Ingester, ref: RowRef, raw: str) -> None:
+    """One row in a savepoint. Whatever is wrong with the row is held for review with its cause.
 
     Deliberately broad: this is the boundary that keeps one bad row (a date
-    that overflows, a value nothing anticipated) from failing the run, which
-    would leave the cursor where it is and every later push and pull
-    retrying the same row forever.
+    that overflows, unreadable JSON, a value nothing anticipated) from failing
+    the run, which would leave the cursor where it is and every later push and
+    pull retrying the same row forever. A transient database error is not the
+    row's fault: it is raised as TransientIngestError, the run's transaction
+    rolls back, and the next run takes the same rows again.
     """
     try:
         async with ing.s.begin_nested():
+            row = json.loads(raw)
+            if not isinstance(row, dict):
+                raise ValueError("the relay row is not a JSON object")
             await ing.handle(ref, row)
     except Exception as exc:  # noqa: BLE001 -- the per-row isolation boundary, see the docstring
+        if is_transient(exc):
+            log.warning("ledger ingest of %s (relay row %s) hit a transient error; the next run retries: %s",
+                        ref.event_id, ref.relay_id, exc)
+            raise TransientIngestError(str(exc)) from exc
         log.exception("ledger ingest of %s (relay row %s) failed", ref.event_id, ref.relay_id)
         if len(ing.report.errors) < MAX_ERRORS_REPORTED:
             ing.report.errors.append(f"{ref.event_id}: {type(exc).__name__}: {exc}")
@@ -1018,7 +1169,7 @@ async def _run(session: AsyncSession, report: IngestReport, limit: int, *, every
     """), {"kinds": list(AUTO_RETRY_KINDS), "n": RETRY_BATCH})).scalars().all()
     for r in (await session.execute(select(LedgerRow).where(LedgerRow.id.in_(retry)))).scalars().all() if retry else []:
         report.retried += 1
-        await _handle_one(ing, RowRef(r.id, r.event_id, r.device_id, r.kind), json.loads(r.row_json))
+        await _handle_one(ing, RowRef(r.id, r.event_id, r.device_id, r.kind), r.row_json)
     start = await _cursor(session)
     cursor = 0 if start is None else start
     report.rows_total = await pending_rows(session)
@@ -1034,14 +1185,20 @@ async def _run(session: AsyncSession, report: IngestReport, limit: int, *, every
         for r in sorted(fresh, key=lambda r: (r.kind != "items", r.id)):
             report.rows_seen += 1
             if r.event_id not in done:
-                await _handle_one(ing, RowRef(r.id, r.event_id, r.device_id, r.kind), json.loads(r.row_json))
+                await _handle_one(ing, RowRef(r.id, r.event_id, r.device_id, r.kind), r.row_json)
         cursor = fresh[-1].id
         if not every_page:
             break
     report.cursor = cursor
     if cursor != start:
         await _put(session, KEY_CURSOR, {"relay_id": cursor})
-    await _check_cloud_races(ing)
+    try:
+        async with session.begin_nested():
+            await _check_cloud_races(ing)
+    except Exception as exc:  # noqa: BLE001 -- a race check that fails is retried next run; rows stay applied
+        if is_transient(exc):
+            raise TransientIngestError(str(exc)) from exc
+        log.exception("ledger ingest: checking cloud writes for conflicts failed; retried next run")
 
 
 async def _check_cloud_races(ing: _Ingester) -> None:
@@ -1126,6 +1283,18 @@ async def ingest(session: AsyncSession, *, dry_run: bool, limit: int | None = No
     return report
 
 
+async def _deliver_after(session: AsyncSession) -> None:
+    """Publish the new balances now, in a savepoint: a delivery failure never undoes what was applied.
+
+    The rows stay owed in the outbox, and the next pull or delivery sends them.
+    """
+    try:
+        async with session.begin_nested():
+            await pub.deliver(session)
+    except Exception as exc:  # noqa: BLE001 -- the outbox keeps the debt; the next pull delivers it
+        log.exception("ledger delivery after ingest failed; the rows stay owed: %s", exc)
+
+
 async def run_configured(session: AsyncSession, *, trigger: str) -> IngestReport | None:
     """What a push or pull triggers: the admin's mode, or nothing when off, idle or busy.
 
@@ -1140,7 +1309,7 @@ async def run_configured(session: AsyncSession, *, trigger: str) -> IngestReport
         return None
     report = await ingest(session, dry_run=state.mode is Mode.DRY_RUN, wait=False)
     if report is not None and not report.dry_run:
-        await pub.deliver(session)
+        await _deliver_after(session)
     return report
 
 
@@ -1155,7 +1324,7 @@ async def run_now(session: AsyncSession, *, dry_run: bool, user: User) -> Ingest
     if report is None:
         raise RuntimeError("an ingest that waits for the lock always runs")
     if not dry_run:
-        await pub.deliver(session)
+        await _deliver_after(session)
     _audit(session, user, "ledger.ingest_run", KEY_LAST_DRY_RUN if dry_run else KEY_LAST_RUN,
            {"dry_run": dry_run, "applied": report.applied, "held": report.held, "rows_seen": report.rows_seen})
     await session.flush()
@@ -1229,7 +1398,7 @@ async def resolve_conflict(session: AsyncSession, review_id: int, keep: str, use
     losers: list[tuple[str, LedgerIngest | None, Applied | None, int | None, int]] = []
     for loser in (i for i in ids if i != keep):
         rec = await ing.target_record(loser)
-        if (await session.get(LedgerReversal, loser)) is not None:
+        if await ing.is_undone(loser):
             losers.append((loser, rec, None, None, 0))
             continue
         if rec is None:
@@ -1280,7 +1449,7 @@ async def resolve_conflict(session: AsyncSession, review_id: int, keep: str, use
     review.resolution = json.dumps({"kept": keep, "voids": voids})
     _audit(session, user, "ledger.review_resolve", str(review_id), {"kept": keep, "voids": voids})
     await session.flush()
-    await pub.deliver(session)
+    await _deliver_after(session)
     return {"review_id": review_id, "kept": keep, "voids": voids, "changes": report.changes}
 
 
@@ -1303,14 +1472,14 @@ async def retry_review(session: AsyncSession, review_id: int, user: User) -> dic
     await _set_ingesting(session, True)
     for rec in held:
         row = (await session.execute(select(LedgerRow).where(LedgerRow.id == rec.relay_id))).scalar_one()
-        await _handle_one(ing, RowRef(row.id, row.event_id, row.device_id, row.kind), json.loads(row.row_json))
+        await _handle_one(ing, RowRef(row.id, row.event_id, row.device_id, row.kind), row.row_json)
     await _set_ingesting(session, False)
     await ing.close_if_settled(review_id, f"retried by {user.username}")
     await session.refresh(review)
     _audit(session, user, "ledger.review_retry", str(review_id),
            {"applied": report.applied, "held": report.held, "status": review.status})
     await session.flush()
-    await pub.deliver(session)
+    await _deliver_after(session)
     return {"review_id": review_id, "status": review.status, "report": report.as_dict()}
 
 
@@ -1327,7 +1496,13 @@ async def dismiss_review(session: AsyncSession, review_id: int, user: User, void
     why = f"dismissed in the cloud app by {user.username}"
     voids = [await _mint_cloud_void(session, cloud, rec.event_id, user, why, review_id) for rec in held] if void else []
     for rec in held:
-        rec.outcome, rec.reason = "skipped", why
+        # Voided on every device: the cloud treats it as voided too, so no
+        # later amend or confirmation can bring it back here alone.
+        rec.outcome, rec.reason = ("voided" if void else "skipped"), why
+        if void:
+            await session.execute(pg_insert(LedgerReversal).values(
+                target_event_id=rec.event_id, reversal_event_id=voids[held.index(rec)])
+                .on_conflict_do_nothing(index_elements=["target_event_id"]))
     review.status, review.resolved_by = "dismissed", user.id
     review.resolved_at = datetime.now(timezone.utc)
     review.resolution = json.dumps({"dismissed_by": user.username, "voids": voids})
@@ -1335,7 +1510,7 @@ async def dismiss_review(session: AsyncSession, review_id: int, user: User, void
                          resource_type="ledger_review", resource_id=str(review_id),
                          after_snapshot=review.resolution))
     await session.flush()
-    await pub.deliver(session)
+    await _deliver_after(session)
     return {"review_id": review_id, "voids": voids}
 
 
