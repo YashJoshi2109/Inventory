@@ -291,6 +291,25 @@ test("security: isolated, sandboxed renderer, strict CSP, narrow preload API, no
   await a.close();
 });
 
+test("File > Print opens each printable sheet in the ledger page, offline", async () => {
+  const a = track(await launch());
+  const print = (label: string) => a.app.evaluate(({ Menu }, l) => {
+    const file = Menu.getApplicationMenu()!.items.find((i) => i.label === "File")!;
+    const sheets = file.submenu!.items.find((i) => i.label === "Print")!;
+    sheets.submenu!.items.find((i) => i.label === l)!.click();
+  }, label);
+  const dialog = a.page.getByRole("dialog", { name: "Print labels" });
+  await print("Shelf Labels…");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator(".sheet [data-label]")).toHaveCount(57);
+  await print("Command Sheet…");
+  await expect(dialog.locator('[data-code="CMD-DONE"]')).toHaveCount(1);
+  await print("Item Labels…");
+  await expect(dialog.getByRole("button", { name: "Item labels", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await noRequestsLeft(a);
+  await a.close();
+});
+
 test("menus follow the platform, and File > Set Admin PIN writes a salted hash to config.ini", async () => {
   const a = track(await launch());
   const menu = await a.app.evaluate(({ Menu }) =>
@@ -299,7 +318,7 @@ test("menus follow the platform, and File > Set Admin PIN writes a salted hash t
   expect(labels).toEqual(expect.arrayContaining(["File", "Edit", "View", "Window", "Help"]));
   if (process.platform === "darwin") expect(labels[0]).toBe("Inventory Ledger");
   const file = menu.find((m) => m.label === "File")!.items;
-  expect(file).toEqual(expect.arrayContaining(["Set Admin PIN…", "Open Data Folder", "Open Sync Folder"]));
+  expect(file).toEqual(expect.arrayContaining(["Set Admin PIN…", "Print", "Open Data Folder", "Open Sync Folder"]));
   expect(menu.find((m) => m.label === "Edit")!.items).toEqual(expect.arrayContaining(["Copy", "Paste", "Select All"]));
   expect(menu.find((m) => m.label === "Help")!.items).toContain("Where Is My Data?");
 

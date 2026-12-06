@@ -1,11 +1,29 @@
 import { useRef, useState } from "react";
 import toast from "react-hot-toast";
-import { FileUp, KeyRound, Lock, PackagePlus } from "lucide-react";
+import { FileUp, KeyRound, Lock, PackagePlus, Printer } from "lucide-react";
 import {
   Badge, Button, Card, Input, Page, PageHeader, SectionTitle, TBody, TD, TH, THead, TR, Table,
 } from "@sear/ui";
 import type { CatalogImportReport, LedgerService } from "../../service/ledgerService.ts";
 import type { ItemRow } from "../../service/types.ts";
+import type { LabelItem } from "../../service/codes.ts";
+import { CommandsView, ItemCodesView, PlacesView } from "./CodeViews.tsx";
+
+/** The Items tab's views. Codes live here rather than as more top-level tabs (Hick: seven at most). */
+export type ItemsView = "master" | "codes" | "places" | "commands";
+
+const VIEWS: { id: ItemsView; label: string; title: string; print: "items" | "shelves" | "commands" }[] = [
+  { id: "master", label: "Item master", title: "Items", print: "items" },
+  { id: "codes", label: "Item codes", title: "Item codes", print: "items" },
+  { id: "places", label: "Places", title: "Places and shelves", print: "shelves" },
+  { id: "commands", label: "Commands", title: "Command sheet", print: "commands" },
+];
+
+const VIEW_SUBTITLE: Record<Exclude<ItemsView, "master">, string> = {
+  codes: "Every item's scannable codes, drawn as the scanner reads them.",
+  places: "Every shelf and place this station knows. Scan one, then items, to put them there. Printed labels carry Code 128; the QR here is for a phone camera.",
+  commands: "Exactly the commands this station acts on. Scan one, then the items it applies to.",
+};
 
 /**
  * Item master: register an item, import the catalog sheet, and view the
@@ -15,8 +33,17 @@ import type { ItemRow } from "../../service/types.ts";
  * the error it is given -- it does not know what a check digit is.
  */
 export function ItemsPanel({
-  service, items, onChanged,
-}: { service: LedgerService; items: ItemRow[]; onChanged: () => void }) {
+  service, items, onChanged, view, onView, labelItems, onPrint,
+}: {
+  service: LedgerService;
+  items: ItemRow[];
+  onChanged: () => void;
+  view: ItemsView;
+  onView: (v: ItemsView) => void;
+  /** Current items, one per item id, for codes and labels. */
+  labelItems: LabelItem[];
+  onPrint: (kind: "items" | "shelves" | "commands") => void;
+}) {
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("");
   const [gtin, setGtin] = useState("");
@@ -89,6 +116,52 @@ export function ItemsPanel({
     } catch (err) { fail(err); }
   }
 
+  const current = VIEWS.find((v) => v.id === view)!;
+  const switcher = (
+    <div className="grid grid-cols-2 sm:flex gap-1" role="group" aria-label="items view">
+      {VIEWS.map((v) => (
+        <button
+          key={v.id}
+          type="button"
+          aria-pressed={view === v.id}
+          onClick={() => onView(v.id)}
+          className="ui-focus shrink-0 px-4 rounded-xl text-sm font-semibold transition-colors"
+          style={{
+            minHeight: 44,
+            background: view === v.id ? "rgba(var(--accent-rgb), 0.12)" : "var(--bg-card)",
+            border: view === v.id ? "1px solid var(--accent)" : "1px solid var(--border-card)",
+            color: view === v.id ? "var(--accent-text)" : "var(--text-secondary)",
+          }}
+        >
+          {v.label}
+        </button>
+      ))}
+    </div>
+  );
+  const printButton = (
+    <Button size="touch" variant="secondary" onClick={() => onPrint(current.print)}
+            leftIcon={<Printer size={16} aria-hidden="true" />}>
+      {current.print === "commands" ? "Print command sheet" : current.print === "shelves" ? "Print shelf labels" : "Print item labels"}
+    </Button>
+  );
+
+  if (view !== "master") {
+    return (
+      <Page>
+        <PageHeader
+          eyebrow="Codes to scan"
+          title={current.title}
+          subtitle={VIEW_SUBTITLE[view]}
+          actions={printButton}
+        />
+        {switcher}
+        {view === "codes" && <ItemCodesView items={labelItems} />}
+        {view === "places" && <PlacesView locations={service.config.locations} />}
+        {view === "commands" && <CommandsView />}
+      </Page>
+    );
+  }
+
   return (
     <Page>
       <PageHeader
@@ -111,9 +184,11 @@ export function ItemsPanel({
             >
               <FileUp size={16} aria-hidden="true" /> Import catalog CSV
             </label>
+            {printButton}
           </>
         }
       />
+      {switcher}
 
       {error && (
         <p role="alert" className="rounded-2xl p-4 text-sm"

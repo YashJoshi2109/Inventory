@@ -468,12 +468,37 @@ function onUpdateStatus(s: UpdateStatus): void {
   void shown.then((r) => { if (r.response === 0) openDownloadPage(); });
 }
 
+/**
+ * File > Print: the ledger page's own print view, opened by its address
+ * (#print/shelves | items | commands). In-page navigation only: no new
+ * window, no request, nothing the page could not do from its own buttons.
+ */
+type PrintSheet = "shelves" | "items" | "commands";
+function openPrint(sheet: PrintSheet): void {
+  if (!mainWindow) mainWindow = createMainWindow();
+  const win = mainWindow;
+  win.show();
+  win.focus();
+  const go = () => void win.webContents.executeJavaScript(`window.location.hash = ${JSON.stringify(`#print/${sheet}`)};`);
+  if (win.webContents.isLoading()) win.webContents.once("did-finish-load", go);
+  else go();
+}
+
 function buildMenu(): Menu {
   const mac = process.platform === "darwin";
   const file: MenuItemConstructorOptions = {
     label: "File",
     submenu: [
       { label: "Set Admin PIN…", click: openPinWindow },
+      { type: "separator" },
+      {
+        label: "Print",
+        submenu: [
+          { label: "Shelf Labels…", accelerator: "CmdOrCtrl+P", click: () => openPrint("shelves") },
+          { label: "Item Labels…", click: () => openPrint("items") },
+          { label: "Command Sheet…", click: () => openPrint("commands") },
+        ],
+      },
       { type: "separator" },
       { label: "Open Data Folder", accelerator: "CmdOrCtrl+Shift+D", click: () => void shell.openPath(paths.data) },
       {
