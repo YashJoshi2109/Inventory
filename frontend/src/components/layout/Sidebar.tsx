@@ -111,7 +111,7 @@ export function Sidebar() {
                         textTransform: "uppercase",
                         letterSpacing: "0.06em",
                         background: "rgba(139,92,246,0.13)",
-                        color: "#8b5cf6",
+                        color: "var(--accent-violet-text)",
                         border: "1px solid rgba(139,92,246,0.25)",
                       }}
                     >
