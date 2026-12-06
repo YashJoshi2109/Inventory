@@ -1,11 +1,22 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AlertTriangle, CheckCircle2, CircleHelp, Loader2, MapPin, QrCode, ScanLine, Undo2, XCircle,
+  AlertTriangle, CheckCircle2, CircleHelp, Loader2, MapPin, Printer, QrCode, ScanLine, Sparkles, Undo2, XCircle,
 } from "lucide-react";
 import { Badge, Button, Card, Page, PageHeader, SectionTitle, cn } from "@sear/ui";
 import type { LedgerService } from "../../service/ledgerService.ts";
 import type { ScanOutcome } from "../../service/types.ts";
 import { CameraScanner } from "./CameraScanner.tsx";
+import { ScanGuide } from "./ScanGuide.tsx";
+
+/** Per-device memory for the guide: a convenience, so storage may be missing. */
+const GUIDE_KEY = "ledger-scan-guide";
+const COACH_KEY = "ledger-scan-coach";
+function readFlag(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function writeFlag(key: string, value: string): void {
+  try { localStorage.setItem(key, value); } catch { /* private mode: forget on reload */ }
+}
 
 /**
  * The scan surface.
@@ -32,8 +43,41 @@ interface HistoryEntry { seq: number; raw: string; summary: string; tone: Tone }
 type Tone = "success" | "warning" | "danger" | "primary";
 
 export function ScanPanel({
-  service, user, onChanged,
-}: { service: LedgerService; user: string; onChanged: () => void }) {
+  service, user, onChanged, ledgerEmpty, onOpenCodes, onPrint,
+}: {
+  service: LedgerService;
+  user: string;
+  onChanged: () => void;
+  /** No item and no event yet: a first run, which gets the coach mark. */
+  ledgerEmpty: boolean;
+  onOpenCodes: (view: "places" | "commands" | "codes") => void;
+  onPrint: (kind: "shelves" | "items" | "commands") => void;
+}) {
+  const [guideOpen, setGuideOpen] = useState(() => readFlag(GUIDE_KEY) !== "hidden");
+  const [coachDone, setCoachDone] = useState(() => readFlag(COACH_KEY) === "done");
+  const guideHeading = useRef<HTMLHeadingElement>(null);
+  const [focusGuide, setFocusGuide] = useState(false);
+  useEffect(() => {
+    if (!focusGuide || !guideOpen) return;
+    setFocusGuide(false);
+    guideHeading.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    guideHeading.current?.focus({ preventScroll: true });
+  }, [focusGuide, guideOpen]);
+  function showGuide() {
+    setGuideOpen(true);
+    writeFlag(GUIDE_KEY, "shown");
+    setFocusGuide(true);
+  }
+  function hideGuide() {
+    setGuideOpen(false);
+    writeFlag(GUIDE_KEY, "hidden");
+    inputRef.current?.focus();
+  }
+  function finishCoach() {
+    setCoachDone(true);
+    writeFlag(COACH_KEY, "done");
+    inputRef.current?.focus();
+  }
   const [value, setValue] = useState("");
   const [mode, setMode] = useState<Mode>("auto");
   const [last, setLast] = useState<ScanOutcome | null>(null);
@@ -128,6 +172,12 @@ export function ScanPanel({
         eyebrow={`Scan station · ${user}`}
         title="Scan"
         subtitle="Scan a shelf or place label, then the items. CMD- codes from the station sheet switch mode."
+        actions={
+          <Button size="touch" variant="secondary" onClick={showGuide} aria-expanded={guideOpen}
+                  aria-controls="scan-guide" leftIcon={<CircleHelp size={16} aria-hidden="true" />}>
+            What to scan
+          </Button>
+        }
       />
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-start">
@@ -208,6 +258,29 @@ export function ScanPanel({
               The box stays focused for a USB scanner. Checkout and return apply to the next item only.
             </p>
 
+            {ledgerEmpty && !coachDone && (
+              // Below the controls, so it can go away without moving them (Fitts).
+              <div className="coach-mark p-3 sm:p-4 space-y-3" role="note" aria-labelledby="coach-title" data-testid="coach-mark">
+                <p id="coach-title" className="flex items-start gap-2 text-sm" style={{ color: "var(--text-primary)" }}>
+                  <Sparkles size={16} aria-hidden="true" className="shrink-0 mt-0.5" style={{ color: "var(--accent)" }} />
+                  <span>
+                    <strong>Nothing recorded yet.</strong> Start with a shelf label (LOC-), then scan the items on
+                    that shelf. No labels on the shelves? Print them first.
+                  </span>
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="touch" onClick={showGuide} leftIcon={<CircleHelp size={16} aria-hidden="true" />}>
+                    Show me the codes
+                  </Button>
+                  <Button size="touch" variant="secondary" onClick={() => onPrint("shelves")}
+                          leftIcon={<Printer size={16} aria-hidden="true" />}>
+                    Print shelf labels
+                  </Button>
+                  <Button size="touch" variant="ghost" onClick={finishCoach}>Got it</Button>
+                </div>
+              </div>
+            )}
+
             {__LEDGER_PWA__ && <CameraScanner onScan={(v) => void logScan(v)} />}
           </Card>
 
@@ -240,6 +313,19 @@ export function ScanPanel({
               </div>
             )}
           </div>
+
+          {guideOpen && (
+            <div id="scan-guide">
+              <ScanGuide
+                service={service}
+                armSeconds={service.config.armSeconds}
+                onHide={hideGuide}
+                onOpenCodes={onOpenCodes}
+                onPrint={() => onPrint("shelves")}
+                headingRef={guideHeading}
+              />
+            </div>
+          )}
         </div>
 
         <Card className="p-4 sm:p-5 space-y-3">
@@ -258,21 +344,10 @@ export function ScanPanel({
               ))}
             </ul>
           )}
-          <div className="pt-2 space-y-1.5" style={{ borderTop: "1px solid var(--border-subtle)" }}>
-            <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--text-secondary)" }}>
-              Station sheet
-            </p>
-            {[
-              ["CMD-CHECKOUT", "check out every item after it"],
-              ["CMD-RETURN", "return every item after it"],
-              ["CMD-CYCLE-COUNT", "count a place (scan the place first)"],
-              ["CMD-DONE", "end whatever is armed"],
-            ].map(([code, what]) => (
-              <p key={code} className="text-xs" style={{ color: "var(--text-muted)" }}>
-                <span className="font-mono" style={{ color: "var(--text-primary)" }}>{code}</span> — {what}
-              </p>
-            ))}
-          </div>
+          <p className="pt-2 text-xs" style={{ color: "var(--text-muted)", borderTop: "1px solid var(--border-subtle)" }}>
+            Shelf labels start with LOC-, commands with CMD-. Every code the station reads is under
+            Items, with its barcode, ready to print.
+          </p>
         </Card>
       </div>
     </Page>

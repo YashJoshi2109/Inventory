@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Toaster } from "react-hot-toast";
 import {
   ClipboardList, Download, FlaskConical, HeartPulse, LayoutDashboard, LogOut, Package, QrCode, RefreshCw,
@@ -15,7 +15,8 @@ import { useAppUpdate, useInstall, useOnline } from "./pwa.ts";
 import { NameGate } from "./components/NameGate.tsx";
 import { ScanPanel } from "./components/ScanPanel.tsx";
 import { StatusTable } from "./components/StatusTable.tsx";
-import { ItemsPanel } from "./components/ItemsPanel.tsx";
+import { ItemsPanel, type ItemsView } from "./components/ItemsPanel.tsx";
+import { PrintSheets, type PrintKind } from "./components/PrintSheets.tsx";
 import { LogPanel } from "./components/LogPanel.tsx";
 import { HealthPanel } from "./components/HealthPanel.tsx";
 import { SyncPanel } from "./components/SyncPanel.tsx";
@@ -50,6 +51,16 @@ const NAV: { id: Tab; name: string; label: string; title: string; icon: typeof Q
   { id: "health", name: "health", label: "Health", title: "Health", icon: HeartPulse },
 ];
 
+/**
+ * The print view is addressable, so the desktop app's Print menu (and a
+ * bookmark) can open it: #print/shelves, #print/items, #print/commands.
+ */
+const PRINT_HASH = /^#print\/(shelves|items|commands)$/;
+function printKindFromHash(): PrintKind | null {
+  const m = PRINT_HASH.exec(window.location.hash);
+  return m ? (m[1] as PrintKind) : null;
+}
+
 /** Bottom-nav order on phones: Scan sits raised in the middle, under the thumb. */
 const MOBILE_ORDER: Tab[] = ["status", "items", "scan", "log", "sync", "health"];
 
@@ -71,6 +82,30 @@ export function App() {
   const [events, setEvents] = useState<EventRow[]>([]);
   const [storeMeta, setStoreMeta] = useState<StoreMeta | null>(null);
   const [syncFolder, setSyncFolder] = useState("");
+  const [itemsView, setItemsView] = useState<ItemsView>("master");
+  const [printKind, setPrintKind] = useState<PrintKind | null>(printKindFromHash);
+
+  useEffect(() => {
+    const onHash = () => setPrintKind(printKindFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const openPrint = useCallback((kind: PrintKind) => {
+    if (window.location.hash !== `#print/${kind}`) window.location.hash = `#print/${kind}`;
+    setPrintKind(kind);
+  }, []);
+  const closePrint = useCallback(() => {
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+    setPrintKind(null);
+  }, []);
+  const openCodes = useCallback((view: ItemsView) => {
+    setItemsView(view);
+    setTab("items");
+  }, []);
+  // One row per item, as status computes it: the codes a label should carry.
+  const labelItems = useMemo(() => (status?.rows ?? []).map((r) => ({
+    item_id: r.item_id, description: r.description, gtin: r.gtin, serial_number: r.serial_number, epc: r.epc,
+  })), [status]);
 
   useEffect(() => {
     bootApp().then(setBooted).catch((e) =>
@@ -183,9 +218,21 @@ export function App() {
   });
 
   const updateBanner = update.available ? <UpdateBanner onReload={update.apply} /> : null;
+  const printOverlay = printKind ? (
+    <PrintSheets
+      kind={printKind}
+      onKind={openPrint}
+      onClose={closePrint}
+      locations={booted.service.config.locations}
+      items={labelItems}
+      armSeconds={booted.service.config.armSeconds}
+    />
+  ) : null;
 
   if (!user) {
     return (
+      <>
+      {printOverlay}
       <NameGate
         notice={updateBanner}
         story={story}
@@ -193,6 +240,7 @@ export function App() {
         onToggleTheme={toggleTheme}
         onPick={(name) => { booted.service.setUser(name); setUser(name); setTab("scan"); }}
       />
+      </>
     );
   }
 
@@ -242,7 +290,7 @@ export function App() {
                 label={n.label}
                 aria-label={n.name}
                 active={tab === n.id}
-                onClick={() => setTab(n.id)}
+                onClick={() => { setTab(n.id); if (n.id === "items") setItemsView("master"); }}
               />
               {n.id === "health" && (
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
@@ -298,7 +346,7 @@ export function App() {
                 aria-label={n.name}
                 active={tab === id}
                 primary={id === "scan"}
-                onClick={() => setTab(id)}
+                onClick={() => { setTab(id); if (id === "items") setItemsView("master"); }}
                 badge={id === "health" && healthCount > 0 ? (
                   // Drawn by CSS from an attribute, so it adds no text to the
                   // button and its name stays "health".
@@ -314,16 +362,31 @@ export function App() {
           })}
         </MobileNav>
       }
-      overlay={<Toaster {...toasterProps} />}
+      overlay={<><Toaster {...toasterProps} />{printOverlay}</>}
     >
       {tab === "scan" && (
-        <ScanPanel service={booted.service} user={user} onChanged={refresh} />
+        <ScanPanel
+          service={booted.service}
+          user={user}
+          onChanged={refresh}
+          ledgerEmpty={items.length === 0 && events.length === 0}
+          onOpenCodes={openCodes}
+          onPrint={openPrint}
+        />
       )}
       {tab === "status" && (
         <StatusTable status={status} events={events} onGoToItems={() => setTab("items")} />
       )}
       {tab === "items" && (
-        <ItemsPanel service={booted.service} items={items} onChanged={refresh} />
+        <ItemsPanel
+          service={booted.service}
+          items={items}
+          onChanged={refresh}
+          view={itemsView}
+          onView={setItemsView}
+          labelItems={labelItems}
+          onPrint={openPrint}
+        />
       )}
       {tab === "log" && <LogPanel events={events} />}
       {tab === "sync" && <SyncPanel service={booted.service} status={status} onChanged={refresh} />}

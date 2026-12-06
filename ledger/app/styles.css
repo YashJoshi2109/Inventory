@@ -46,3 +46,105 @@ header.glass-topbar {
     min-height: 44px;
   }
 }
+
+/*
+ * Labels and codes. A barcode is read by contrast, so every symbol sits on
+ * white "paper" in both themes. The paper is drawn as label stock: a little
+ * lift off the page and a hairline edge, which in dark mode is what makes it
+ * read as an object rather than a hole in the card.
+ */
+.code-paper {
+  background: #fff;
+  color: #000;
+  border-radius: 8px;
+  border: 1px solid rgba(5, 14, 36, 0.14);
+  box-shadow: 0 1px 2px rgba(5, 14, 36, 0.10), 0 6px 18px -10px rgba(5, 14, 36, 0.35);
+}
+.scan-sample svg[data-label] {
+  width: 100%;
+  height: auto;
+  border-radius: 7px;
+  border: 1px solid rgba(5, 14, 36, 0.14);
+  box-shadow: 0 1px 2px rgba(5, 14, 36, 0.10), 0 6px 18px -10px rgba(5, 14, 36, 0.35);
+}
+
+/* The coach mark on an empty ledger: one ring, drawn once, then still. */
+.coach-mark {
+  border: 1px solid rgba(var(--accent-rgb), 0.45);
+  background: rgba(var(--accent-rgb), 0.08);
+  border-radius: 16px;
+  animation: coach-in 420ms cubic-bezier(.2, .8, .2, 1) both;
+}
+@keyframes coach-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .coach-mark { animation: none; }
+}
+
+/* Print preview: a full-screen sheet over the app, pages at true size. */
+.print-host {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-page);
+  padding-top: env(safe-area-inset-top);
+}
+.print-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--bg-card-solid);
+  border-bottom: 1px solid var(--border-card);
+}
+.print-select {
+  min-height: 44px;
+  border-radius: 12px;
+  padding: 0 10px;
+  font-size: 14px;
+  font-weight: 500;
+  background: var(--bg-input);
+  border: 1px solid var(--border-card);
+  color: var(--text-primary);
+  min-width: 0;
+  width: 100%;
+}
+.print-preview {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 12px calc(24px + env(safe-area-inset-bottom));
+}
+.sheet {
+  position: relative;
+  flex: none;
+  background: #fff;
+  color: #000;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18), 0 18px 40px -18px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+.sheet-cell {
+  position: absolute;
+  outline: 0.2mm dashed rgba(0, 0, 0, 0.18);
+}
+.sheet-cell.cut { outline-color: rgba(0, 0, 0, 0.45); }
+@media print {
+  html, body { background: #fff !important; }
+  body::before, body::after { display: none !important; }
+  #root { display: none !important; }
+  .print-host { position: static; display: block; background: none; padding: 0; }
+  .no-print { display: none !important; }
+  .print-preview { display: block; padding: 0; overflow: visible; }
+  .sheet { zoom: 1 !important; box-shadow: none; margin: 0; break-after: page; }
+  .sheet:last-child { break-after: auto; }
+  .sheet-cell { outline: none; }
+  .sheet-cell.cut { outline: 0.2mm dashed #999; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
