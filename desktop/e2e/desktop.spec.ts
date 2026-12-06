@@ -119,8 +119,12 @@ test.describe.serial("one laptop", () => {
 
     // A second launch on the same folder hands over to this window and exits.
     const exe = packagedExecutable();
-    const electronBin = createRequire(import.meta.url)("electron") as unknown as string;
-    const second = spawn(exe ?? electronBin, [...(exe ? [] : [DESKTOP]), `--root=${root}`], { stdio: "ignore" });
+    // Resolve the electron package only for a source run: requiring it when
+    // the packaged program is under test made it download its own ~100 MB
+    // binary synchronously in the middle of the suite ("Downloading Electron
+    // binary..." in the Windows CI log), blocking the test worker meanwhile.
+    const command = exe ?? (createRequire(import.meta.url)("electron") as unknown as string);
+    const second = spawn(command, [...(exe ? [] : [DESKTOP]), `--root=${root}`], { stdio: "ignore" });
     const code = await new Promise<number | null>((resolve) => {
       const t = setTimeout(() => { second.kill(); resolve(-1); }, 20_000);
       second.on("exit", (c) => { clearTimeout(t); resolve(c); });
