@@ -1,0 +1,183 @@
+name: desktop build
+
+# The one definition of how the desktop program is built and tested. Called by
+# desktop.yml (every change under desktop/ and ledger/) and by release.yml
+# (a tagged release), so a release is built and tested exactly as CI builds it.
+#
+# Builds, on the two platforms it ships for:
+#   windows-latest  release/InventoryLedger.exe (portable) and InventoryLedger-win-x64.zip
+#   macos-latest    release/InventoryLedger-mac-arm64.dmg and .zip (Apple Silicon)
+# then runs the unit tests and the Playwright e2e suite against the packaged
+# program, and uploads the files as the artifacts InventoryLedger-windows and
+# InventoryLedger-macos.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: >-
+          Version stamped into desktop/package.json before packaging (not
+          committed). Empty keeps the version in the file.
+        type: string
+        default: ""
+      updates-url:
+        description: >-
+          The latest.json address the program's "Check for Updates" reads,
+          compiled in as its default. Empty leaves it unset (the menu then
+          says no update address is configured).
+        type: string
+        default: ""
+      download-page-url:
+        description: The page "Download" opens when a newer version is found.
+        type: string
+        default: "https://inventory-brown-beta.vercel.app/download"
+      retention-days:
+        description: How long the built files stay as workflow artifacts.
+        type: number
+        default: 30
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-e2e:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows (portable exe)
+            dist: dist:win
+          - os: macos-latest
+            name: macos (app, dmg)
+            dist: dist:mac
+    env:
+      # No auto-discovered signing identity on the runner: an unsigned build is
+      # what the lab gets, so it is what CI tests.
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      LEDGER_UPDATES_URL: ${{ inputs.updates-url }}
+      LEDGER_DOWNLOAD_PAGE_URL: ${{ inputs.download-page-url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            ledger/package-lock.json
+            desktop/package-lock.json
+
+      - name: Build the ledger UI bundle
+        working-directory: ledger
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      # The version lives in the tag; package.json in git keeps its own. The
+      # stamp is for this build only and is never committed.
+      - name: Stamp the release version
+        if: inputs.version != ''
+        working-directory: desktop
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          node -e "console.log('desktop/package.json version:', require('./package.json').version)"
+
+      - name: Typecheck
+        working-directory: desktop
+        run: npm run typecheck
+
+      - name: Unit tests (main-process cloud and update wiring)
+        working-directory: desktop
+        run: npm test
+
+      - name: Package
+        working-directory: desktop
+        run: npm run ${{ matrix.dist }}
+
+      - name: Assemble the Windows zip (exe + data/ + README.txt)
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        run: npm run zip:win
+
+      # The portable exe unpacks itself to a temp folder and runs from there;
+      # the ledgers must still land beside the exe the user double-clicked.
+      - name: Smoke test the portable exe from the unzipped folder
+        if: runner.os == 'Windows'
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $smoke = Join-Path $env:RUNNER_TEMP 'smoke'
+          Expand-Archive release/InventoryLedger-win-x64.zip -DestinationPath $smoke -Force
+          $dir = Join-Path $smoke 'InventoryLedger'
+          $p = Start-Process -FilePath (Join-Path $dir 'InventoryLedger.exe') -WorkingDirectory $env:RUNNER_TEMP -PassThru
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path (Join-Path $dir 'config.ini'))) { Start-Sleep -Seconds 2 }
+          Start-Sleep -Seconds 3
+          Get-ChildItem -Recurse $dir | Select-Object -First 40 FullName | Format-Table -HideTableHeaders
+          taskkill /IM InventoryLedger.exe /T /F | Out-Null
+          if (-not (Test-Path (Join-Path $dir 'config.ini'))) { throw 'no config.ini beside the exe' }
+          $ledgers = Get-ChildItem (Join-Path $dir 'data') -Filter 'log_INV*.csv'
+          if (-not $ledgers) { throw 'no ledger in data/ beside the exe' }
+          Write-Host "portable exe wrote $($ledgers.Name) beside itself"
+
+      # The fixture prefers the packaged binary in release/, so this drives the
+      # program that ships: win-unpacked/InventoryLedger.exe (what the portable
+      # exe unpacks) or Inventory Ledger.app.
+      - name: End-to-end against the packaged program
+        working-directory: desktop
+        run: npm run test:e2e
+
+      - name: Screenshots (light and dark)
+        if: always()
+        working-directory: desktop
+        env:
+          SCREENSHOT_DIR: ${{ github.workspace }}/desktop/screenshots
+        run: npm run screenshots
+
+      - name: Artifact sizes
+        if: always()
+        working-directory: desktop
+        shell: bash
+        run: shopt -s nullglob; ls -la release/*.exe release/*.zip release/*.dmg
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: InventoryLedger-windows
+          path: |
+            desktop/release/InventoryLedger-win-x64.zip
+            desktop/release/InventoryLedger.exe
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: InventoryLedger-macos
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.zip
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ runner.os }}
+          path: desktop/screenshots/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-traces-${{ runner.os }}
+          path: desktop/test-results/
+          retention-days: 7
