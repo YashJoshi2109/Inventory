@@ -405,7 +405,7 @@ async def push_rows(request: Request, principal: PrincipalDep, session: DbSessio
     # waits on a rollback, because ingest could not apply a row.
     await session.commit()
     if accepted:
-        await _ingest_pending(session)
+        await _ingest_pending(session, trigger="push")
     return {
         "device_id": device_id,
         "accepted": accepted,
@@ -424,7 +424,7 @@ async def pull_rows(
 ) -> dict[str, Any]:
     """Rows after a cursor, oldest first. The caller keeps `next_cursor` and asks again while `has_more`."""
     _limit(pull_limiter, principal.key)
-    await _ingest_pending(session)
+    await _ingest_pending(session, trigger="pull")
     await _publish_pending(session)
     found = (await session.execute(
         select(LedgerRow).where(LedgerRow.id > since).order_by(LedgerRow.id).limit(limit + 1)
@@ -463,7 +463,7 @@ async def _publish_pending(session: AsyncSession) -> None:
         log.warning("cloud ledger delivery before pull failed: %s", exc)
 
 
-async def _ingest_pending(session: AsyncSession) -> None:
+async def _ingest_pending(session: AsyncSession, *, trigger: str) -> None:
     """Apply other devices' new rows to Postgres, as the admin's switch says, in a transaction of its own.
 
     Off by default (LEDGER_INGEST_ENABLED, the admin switch). A failure is
@@ -476,7 +476,7 @@ async def _ingest_pending(session: AsyncSession) -> None:
     try:
         async with AsyncSession(bind=session.bind, expire_on_commit=False) as own:
             async with own.begin():
-                report = await ledger_ingest.run_configured(own)
+                report = await ledger_ingest.run_configured(own, trigger=trigger)
         if report is not None and report.errors:
             log.warning("ledger ingest finished with %d row error(s); first: %s",
                         len(report.errors), report.errors[0])
