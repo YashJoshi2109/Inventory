@@ -277,6 +277,104 @@ class TestTriggerAgainstPostgres(unittest.TestCase):
             self.assertIn("append-only", str(caught.exception).lower())
             c.rollback()
 
+    # ── what the application really does, which the refusal must allow ──
+    # The first version of migration 013 refused all three of these, and its
+    # comment said nothing in the application did them. Each test below
+    # performs the operation the way the application does, then checks that
+    # the history survived it.
+
+    def _insert_user(self, conn):
+        sa = self.sa
+        tag = uuid.uuid4().hex[:8]
+        return conn.execute(sa.text(
+            "INSERT INTO users (email, username, full_name, hashed_password, "
+            "is_active, is_superuser, email_verified) "
+            "VALUES (:e, :u, 'envelope test user', 'x', true, false, false) "
+            "RETURNING id"), {"e": f"envtest-{tag}@example.invalid",
+                              "u": f"envtest-{tag}"}).scalar_one()
+
+    def _insert_location(self, conn):
+        sa = self.sa
+        tag = uuid.uuid4().hex[:8]
+        area = conn.execute(sa.text(
+            "INSERT INTO areas (code, name) VALUES (:c, 'envelope test area') "
+            "RETURNING id"), {"c": f"ENVA-{tag}"}).scalar_one()
+        return conn.execute(sa.text(
+            "INSERT INTO locations (area_id, code, name) "
+            "VALUES (:a, :c, 'envelope test location') RETURNING id"),
+            {"a": area, "c": f"ENVL-{tag}"}).scalar_one()
+
+    def test_deleting_a_user_keeps_their_events_and_blanks_the_name(self):
+        """users.py deletes accounts. actor_id is ON DELETE SET NULL, so
+        Postgres updates the user's events; refusing that would make every
+        user who ever moved stock undeletable."""
+        sa = self.sa
+        with self.engine.begin() as c:
+            uid = self._insert_user(c)
+            row = self._insert_minimal_event(c, actor_id=uid, override_approved_by=uid)
+            c.execute(sa.text("DELETE FROM users WHERE id = :u"), {"u": uid})
+            after = c.execute(sa.text(
+                "SELECT actor_id, override_approved_by, quantity FROM inventory_events "
+                "WHERE event_id = :e"), {"e": row.event_id}).one()
+            self.assertIsNone(after.actor_id)
+            self.assertIsNone(after.override_approved_by)
+            self.assertEqual(after.quantity, 1, "the event itself must be untouched")
+            c.rollback()
+
+    def test_deleting_a_location_keeps_its_events_and_blanks_the_place(self):
+        sa = self.sa
+        with self.engine.begin() as c:
+            loc = self._insert_location(c)
+            row = self._insert_minimal_event(c, from_location_id=loc, to_location_id=loc)
+            c.execute(sa.text("DELETE FROM locations WHERE id = :l"), {"l": loc})
+            after = c.execute(sa.text(
+                "SELECT from_location_id, to_location_id FROM inventory_events "
+                "WHERE event_id = :e"), {"e": row.event_id}).one()
+            self.assertEqual((after.from_location_id, after.to_location_id), (None, None))
+            c.rollback()
+
+    def test_blanking_a_name_by_hand_is_still_refused(self):
+        """The allowance is for the foreign-key action only. The same change
+        typed as an UPDATE is somebody erasing who did something."""
+        sa = self.sa
+        with self.engine.begin() as c:
+            uid = self._insert_user(c)
+            row = self._insert_minimal_event(c, actor_id=uid)
+            with self.assertRaises(Exception) as caught:
+                c.execute(sa.text("UPDATE inventory_events SET actor_id = NULL "
+                                  "WHERE event_id = :e"), {"e": row.event_id})
+            self.assertIn("append-only", str(caught.exception).lower())
+            c.rollback()
+
+    def test_the_sandbox_reset_may_delete_a_demo_users_events(self):
+        """api/v1/sandbox.py resets a demo account by deleting its events,
+        and says so first with SET LOCAL."""
+        sa = self.sa
+        with self.engine.begin() as c:
+            uid = self._insert_user(c)
+            row = self._insert_minimal_event(c, actor_id=uid)
+            c.execute(sa.text("SET LOCAL app.inventory_event_delete = 'sandbox-reset'"))
+            c.execute(sa.text("DELETE FROM inventory_events WHERE actor_id = :u"), {"u": uid})
+            left = c.execute(sa.text("SELECT count(*) FROM inventory_events "
+                                     "WHERE event_id = :e"), {"e": row.event_id}).scalar_one()
+            self.assertEqual(left, 0)
+            c.rollback()
+
+    def test_the_sandbox_permission_ends_with_its_transaction(self):
+        """SET LOCAL, not SET: a connection returned to the pool must not
+        carry permission to delete into somebody else's request."""
+        sa = self.sa
+        with self.engine.connect() as c:
+            with c.begin():
+                c.execute(sa.text("SET LOCAL app.inventory_event_delete = 'sandbox-reset'"))
+            tx = c.begin()
+            row = self._insert_minimal_event(c)
+            with self.assertRaises(Exception) as caught:
+                c.execute(sa.text("DELETE FROM inventory_events WHERE event_id = :e"),
+                          {"e": row.event_id})
+            self.assertIn("append-only", str(caught.exception).lower())
+            tx.rollback()
+
     def test_there_is_exactly_one_device_identity(self):
         """Two rows in ledger_identity would mean two identities in one
         database, and the trigger would pick arbitrarily."""
