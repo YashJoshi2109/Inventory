@@ -40,9 +40,12 @@ const STATUS_DOT: Record<string, string> = {
 };
 
 export function StatusTable({
-  status, events, onGoToItems, firstRun,
+  status, events, onGoToItems, onOpenItem, switcher, firstRun,
 }: {
   status: StatusView | null; events: EventRow[]; onGoToItems: () => void;
+  onOpenItem: (itemId: string) => void;
+  /** Item status / Movement: the Status tab's two views. */
+  switcher: ReactNode;
   /** Shown instead of the plain empty state where the lab's inventory can come from the cloud. */
   firstRun?: ReactNode;
 }) {
@@ -61,6 +64,7 @@ export function StatusTable({
         title="Status"
         subtitle="Never stored: recomputed from every row each time it is shown."
       />
+      {switcher}
 
       {/* A new device: the one useful thing is to load the lab's items, so it
           comes first, where a phone shows it without scrolling past zeros. */}
@@ -96,7 +100,13 @@ export function StatusTable({
           <TBody>
             {status.rows.map((r) => (
               <TR key={r.item_id} tone={r.status === "conflict" ? "danger" : undefined}>
-                <TD label="Item" mono className="md:whitespace-nowrap">{r.item_id}</TD>
+                <TD label="Item" mono className="md:whitespace-nowrap">
+                  <button type="button" onClick={() => onOpenItem(r.item_id)} aria-label={`Open ${r.item_id}`}
+                          className="ui-focus rounded-lg font-mono text-xs underline underline-offset-4"
+                          style={{ minHeight: 44, color: "var(--accent-text)" }}>
+                    {r.item_id}
+                  </button>
+                </TD>
                 <TD label="Description">{r.description || <Dash />}</TD>
                 <TD label="Status" className="md:whitespace-nowrap">
                   <span className="inline-flex items-center gap-2">

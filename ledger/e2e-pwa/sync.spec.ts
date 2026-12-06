@@ -32,7 +32,7 @@ test("two phones scan offline, reconnect, converge, and queue the conflict on bo
   await a.getByLabel("description").fill("NMC 21700 Cell");
   await a.getByLabel("gtin").fill(GTIN);
   await a.getByRole("button", { name: "Register item", exact: true }).click();
-  await expect(a.getByText("ITM-0001")).toBeVisible();
+  await expect(a.getByRole("button", { name: /^ITM-.+-0001$/ })).toBeVisible();
   await syncCloud(a);
   await syncCloud(b);
   await tab(b, "items");
@@ -77,7 +77,7 @@ test("two phones scan offline, reconnect, converge, and queue the conflict on bo
   for (const [p, name] of [[a, "a"], [b, "b"]] as const) {
     await tab(p, "sync");
     const queue = p.getByTestId("conflict-queue");
-    await expect(queue).toContainText("ITM-0001");
+    await expect(queue).toContainText(/ITM-.+-0001/);
     // Both events, one from each phone, are named in the entry.
     const ids = ((await queue.textContent()) ?? "").match(/INV[0-9A-F]{10}-\d{6}/g) ?? [];
     expect(new Set(ids.map((id) => id.slice(0, 13))).size).toBe(2);       // one from each phone

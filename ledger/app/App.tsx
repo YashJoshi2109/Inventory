@@ -18,9 +18,11 @@ import { StatusTable } from "./components/StatusTable.tsx";
 import { ItemsPanel, type ItemsView } from "./components/ItemsPanel.tsx";
 import { PrintSheets, type PrintKind } from "./components/PrintSheets.tsx";
 import { LogPanel } from "./components/LogPanel.tsx";
+import { ItemDetail } from "./components/ItemDetail.tsx";
+import { MovementPanel } from "./components/MovementPanel.tsx";
 import { HealthPanel } from "./components/HealthPanel.tsx";
 import { SyncPanel } from "./components/SyncPanel.tsx";
-import type { CloudSyncStatus, EventRow, ItemRow, StatusView, StoreMeta } from "../service/types.ts";
+import type { CloudSyncStatus, CorrectionMark, EventRow, ItemRow, StatusView, StoreMeta } from "../service/types.ts";
 import { CloudBadge } from "./components/CloudSyncCard.tsx";
 import { CloudFirstRun } from "./components/CloudFirstRun.tsx";
 import { runtimeStory } from "./runtimeStory.ts";
@@ -33,6 +35,15 @@ const AUTO_SYNC_MS = 60_000;
 const CLOUD_SYNC_MS = 30_000;
 /** The desktop page reads its main process's cloud status this often (no request leaves). */
 const DESKTOP_CLOUD_FOLLOW_MS = 2_000;
+/** The desktop page writes the reader's decided observations this often (no request leaves). */
+const READER_TAKE_MS = 1_000;
+
+/** The Status tab's two views; Movement lives here rather than as an eighth tab (Hick: seven at most). */
+type StatusTabView = "status" | "movement";
+const STATUS_VIEWS: { id: StatusTabView; label: string }[] = [
+  { id: "status", label: "Item status" },
+  { id: "movement", label: "Movement" },
+];
 
 /**
  * Top-level navigation. Six entries: within Hick's and Miller's bound of
@@ -85,6 +96,11 @@ export function App() {
   const [syncFolder, setSyncFolder] = useState("");
   const [itemsView, setItemsView] = useState<ItemsView>("master");
   const [printKind, setPrintKind] = useState<PrintKind | null>(printKindFromHash);
+  const [statusView, setStatusView] = useState<StatusTabView>("status");
+  const [itemDetail, setItemDetail] = useState<string | null>(null);
+  const [marks, setMarks] = useState<Record<string, CorrectionMark>>({});
+  /** Goes up on every refresh, so views that read the ledgers themselves re-read them. */
+  const [version, setVersion] = useState(0);
 
   useEffect(() => {
     const onHash = () => setPrintKind(printKindFromHash());
@@ -126,13 +142,15 @@ export function App() {
 
   const refresh = useCallback(async () => {
     if (!booted) return;
-    const [s, i, e, m] = await Promise.all([
+    const [s, i, e, m, c] = await Promise.all([
       booted.service.getStatus(),
       booted.service.getItems(),
       booted.service.getEvents(),
       booted.service.meta(),
+      booted.service.correctionMarks(),
     ]);
-    setStatus(s); setItems(i); setEvents(e); setStoreMeta(m);
+    setStatus(s); setItems(i); setEvents(e); setStoreMeta(m); setMarks(c);
+    setVersion((v) => v + 1);
     if (booted.service.canSync()) setSyncFolder((await booted.service.syncStatus())?.syncFolder ?? "");
   }, [booted]);
 
@@ -193,6 +211,34 @@ export function App() {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [booted, refresh]);
+
+  // The desktop's live reader: the main process decides observations and
+  // queues them; the page writes them as this device's rows, then refreshes.
+  // Only while someone is logged in, because a handheld scan carries a name.
+  useEffect(() => {
+    if (!booted || !user || !booted.service.hasLiveReader()) return;
+    let stopped = false;
+    let running = false;
+    const take = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const r = await booted.service.takeReaderInput();
+        if (stopped) return;
+        for (const why of r.refused) toast.error(`Handheld scan not recorded: ${why}`);
+        if (r.observations || r.scans) await refresh();
+      } catch (e) {
+        if (!stopped) toast.error(`Reader input not written: ${e instanceof Error ? e.message : String(e)}`, { id: "reader-take" });
+      } finally { running = false; }
+    };
+    const timer = setInterval(() => void take(), READER_TAKE_MS);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [booted, user, refresh]);
+
+  const openItem = useCallback((itemId: string) => {
+    setItemDetail(itemId);
+    setTab("items");
+  }, []);
 
   const toggleTheme = () => setTheme(theme === "dark" ? "light" : "dark");
 
@@ -333,7 +379,7 @@ export function App() {
                 label={n.label}
                 aria-label={n.name}
                 active={tab === n.id}
-                onClick={() => { setTab(n.id); if (n.id === "items") setItemsView("master"); }}
+                onClick={() => { setTab(n.id); if (n.id === "items") { setItemsView("master"); setItemDetail(null); } }}
               />
               {n.id === "health" && (
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
@@ -389,7 +435,7 @@ export function App() {
                 aria-label={n.name}
                 active={tab === id}
                 primary={id === "scan"}
-                onClick={() => { setTab(id); if (id === "items") setItemsView("master"); }}
+                onClick={() => { setTab(id); if (id === "items") { setItemsView("master"); setItemDetail(null); } }}
                 badge={id === "health" && healthCount > 0 ? (
                   // Drawn by CSS from an attribute, so it adds no text to the
                   // button and its name stays "health".
@@ -418,23 +464,40 @@ export function App() {
           onPrint={openPrint}
         />
       )}
-      {tab === "status" && (
-        <StatusTable status={status} events={events} onGoToItems={() => setTab("items")}
+      {tab === "status" && statusView === "status" && (
+        <StatusTable status={status} events={events} onGoToItems={() => setTab("items")} onOpenItem={openItem}
+                     switcher={<ViewSwitch value={statusView} onChange={setStatusView} />}
                      firstRun={firstRun(() => setTab("items"))} />
       )}
-      {tab === "items" && (
+      {tab === "status" && statusView === "movement" && (
+        <MovementPanel service={booted.service} version={version} onChanged={refresh}
+                       switcher={<ViewSwitch value={statusView} onChange={setStatusView} />} />
+      )}
+      {tab === "items" && itemDetail && (
+        <ItemDetail
+          service={booted.service}
+          itemId={itemDetail}
+          row={status?.rows.find((r) => r.item_id === itemDetail) ?? null}
+          version={version}
+          onBack={() => setItemDetail(null)}
+          onChanged={refresh}
+        />
+      )}
+      {tab === "items" && !itemDetail && (
         <ItemsPanel
           service={booted.service}
           items={items}
+          rows={status?.rows ?? []}
           onChanged={refresh}
           view={itemsView}
           onView={setItemsView}
           labelItems={labelItems}
           onPrint={openPrint}
+          onOpenItem={openItem}
           firstRun={firstRun()}
         />
       )}
-      {tab === "log" && <LogPanel events={events} />}
+      {tab === "log" && <LogPanel events={events} marks={marks} />}
       {tab === "sync" && <SyncPanel service={booted.service} status={status} onChanged={refresh} />}
       {tab === "health" && (
         <HealthPanel
@@ -448,6 +511,31 @@ export function App() {
         />
       )}
     </AppShell>
+  );
+}
+
+/** The Status tab's view switch: item status, or RFID movement. */
+function ViewSwitch({ value, onChange }: { value: StatusTabView; onChange: (v: StatusTabView) => void }) {
+  return (
+    <div className="flex flex-wrap gap-1" role="group" aria-label="status view">
+      {STATUS_VIEWS.map((v) => (
+        <button
+          key={v.id}
+          type="button"
+          aria-pressed={value === v.id}
+          onClick={() => onChange(v.id)}
+          className="ui-focus shrink-0 px-4 rounded-xl text-sm font-semibold transition-colors"
+          style={{
+            minHeight: 44,
+            background: value === v.id ? "rgba(var(--accent-rgb), 0.12)" : "var(--bg-card)",
+            border: value === v.id ? "1px solid var(--accent)" : "1px solid var(--border-card)",
+            color: value === v.id ? "var(--accent-text)" : "var(--text-secondary)",
+          }}
+        >
+          {v.label}
+        </button>
+      ))}
+    </div>
   );
 }
 

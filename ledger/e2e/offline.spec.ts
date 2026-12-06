@@ -61,10 +61,10 @@ test("the whole inventory workflow runs with every external request blocked", as
   // Register an item.
   await tab(page, "items");
   await page.getByLabel("description").fill("NMC 21700 Cell");
-  await page.getByLabel("category").fill("battery-cell");
+  await page.getByLabel("Category", { exact: true }).selectOption("Cables and power");
   await page.getByLabel("gtin").fill("00614141123452");
   await page.getByRole("button", { name: "Register item", exact: true }).click();
-  await expect(page.getByText("ITM-0001")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^ITM-.+-0001$/ })).toBeVisible();
 
   // Arm a shelf, then scan the item into it.
   await tab(page, "scan");

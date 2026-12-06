@@ -254,7 +254,7 @@ test.describe.serial("desktop and phone on the cloud relay", () => {
     for (const p of [page, phone.page]) {
       await tab(p, "sync");
       const queue = p.getByTestId("conflict-queue");
-      await expect(queue).toContainText("ITM-0001");
+      await expect(queue).toContainText(/ITM-.+-0001/);
       const ids = ((await queue.textContent()) ?? "").match(/INV[0-9A-F]{10}-\d{6}/g) ?? [];
       expect(new Set(ids.map((id) => id.slice(0, 13))).size).toBe(2);   // one from each device
     }

@@ -176,7 +176,7 @@ test("two instances on one sync folder: the conflict is queued, resolved with th
   expect(await statusCode(b.page)).toBe("conflict");
   expect(await statusTable(a.page)).toEqual(await statusTable(b.page));
   await tab(b.page, "sync");
-  await expect(b.page.getByTestId("conflict-queue")).toContainText("ITM-0001");
+  await expect(b.page.getByTestId("conflict-queue")).toContainText(/ITM-.+-0001/);
 
   // A wrong PIN is refused by the main process; the right one resolves it.
   const keepA = b.page.getByRole("button", { name: /^Keep INVDESKA-/ });

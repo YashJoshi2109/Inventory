@@ -200,11 +200,11 @@ test("a registered item shows its codes and prints its label", async ({ page }) 
   await page.getByLabel("description").fill("Fluke 117 multimeter");
   await page.getByLabel("serial number").fill("T-0007");
   await page.getByRole("button", { name: "Register item", exact: true }).click();
-  await expect(page.getByText("ITM-0001")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^ITM-.+-0001$/ })).toBeVisible();
   await page.getByLabel("description").fill("NMC 21700 Cell");
   await page.getByLabel("gtin").fill("00242041150010");
   await page.getByRole("button", { name: "Register item", exact: true }).click();
-  await expect(page.getByText("ITM-0002")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^ITM-.+-0002$/ })).toBeVisible();
 
   await page.getByRole("button", { name: "Item codes", exact: true }).click();
   const list = page.getByRole("list", { name: "item codes" });
