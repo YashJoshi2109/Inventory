@@ -765,7 +765,7 @@ function AnimatedWatt({ value }: { value: number }) {
 }
 
 // ── Solar Forecast Timeline (iOS Grid Forecast style) ────────────────────────
-function SolarForecastTimeline({ solarW }: { solarW: number }) {
+function SolarForecastTimeline({ solarW }: { solarW: number | null }) {
   const [now] = useState(() => new Date());
   const h = now.getHours();
   const m = now.getMinutes();
@@ -778,7 +778,7 @@ function SolarForecastTimeline({ solarW }: { solarW: number }) {
     return { hour, isPeak, isSolar, isNow: i === 0 };
   });
 
-  const solarActive = solarW > 80 || (h >= 8 && h < 18);
+  const solarActive = (solarW != null && solarW > 80) || (h >= 8 && h < 18);
   const subtitle = solarActive
     ? `Cleaner until ${Math.min(h + Math.ceil((18 - h - m / 60)), 18)}:00`
     : h < 8
@@ -889,27 +889,30 @@ function EcoEnergyWidget() {
 
   // Merge InfluxDB (real-time 30s) over Postgres for key fields
   const influx = influxData?.live ? influxData.latest : null;
-  const mergedSolarW = Math.round(influx?.solar_current_power_w ?? latest.solar_current_power_w ?? 0);
-  const mergedNetW   = Math.round(influx?.net_balance_w ?? latest.net_balance_w ?? 0);
-  const mergedAcW    = Math.round(influx?.ac_consumption_w ?? latest.ac_consumption_w ?? 0);
-  const mergedHwhW   = Math.round(influx?.hwh_consumption_w ?? latest.hwh_consumption_w ?? 0);
+  // A meter that was not read stays null and is shown as "—", never as 0 W.
+  const roundOrNull = (v: number | null | undefined) => (v == null ? null : Math.round(v));
+  const mergedSolarW = roundOrNull(influx?.solar_current_power_w ?? latest.solar_current_power_w);
+  const mergedNetW   = roundOrNull(influx?.net_balance_w ?? latest.net_balance_w);
+  const mergedAcW    = roundOrNull(influx?.ac_consumption_w ?? latest.ac_consumption_w);
+  const mergedHwhW   = roundOrNull(influx?.hwh_consumption_w ?? latest.hwh_consumption_w);
 
-  const isSurplus = mergedNetW >= 0;
-  const netW  = Math.abs(mergedNetW);
+  const isSurplus = mergedNetW == null ? null : mergedNetW >= 0;
+  const netW  = mergedNetW == null ? null : Math.abs(mergedNetW);
   const solarW = mergedSolarW;
-  const totalW = Math.round(latest.total_consumption_w ?? 0) || (mergedAcW + mergedHwhW + 500);
+  const totalW = roundOrNull(latest.total_consumption_w)
+    ?? (mergedAcW != null && mergedHwhW != null ? mergedAcW + mergedHwhW + 500 : null);
   const acW   = mergedAcW;
   const hwhW  = mergedHwhW;
-  const acOn  = influx ? mergedAcW > 50 : (latest.ac_power_mode ?? "").toUpperCase() !== "POWER_OFF";
-  const hwhOn = influx ? mergedHwhW > 50 : latest.hwh_running === true;
+  const acOn  = influx ? (mergedAcW ?? 0) > 50 : (latest.ac_power_mode ?? "").toUpperCase() !== "POWER_OFF";
+  const hwhOn = influx ? (mergedHwhW ?? 0) > 50 : latest.hwh_running === true;
 
   const n = history.labels.length;
   const start = Math.max(0, n - 24);
   const chartData = history.labels.slice(start).map((label, idx) => ({
     t: label,
-    solar: Math.round(history.solar[start + idx] ?? 0),
-    total: Math.round(history.consumption[start + idx] ?? 0),
-    ac: Math.round((history.ac ?? [])[start + idx] ?? 0),
+    solar: roundOrNull(history.solar[start + idx]),
+    total: roundOrNull(history.consumption[start + idx]),
+    ac: roundOrNull((history.ac ?? [])[start + idx]),
   }));
   const hasHistory = chartData.length > 1;
 
@@ -931,7 +934,7 @@ function EcoEnergyWidget() {
       {/* accent glow */}
       <div
         className="absolute -top-12 -right-12 w-48 h-48 rounded-full blur-3xl opacity-10 pointer-events-none"
-        style={{ background: isSurplus ? "var(--accent-success)" : "var(--accent-danger)" }}
+        style={{ background: isSurplus == null ? "var(--text-muted)" : isSurplus ? "var(--accent-success)" : "var(--accent-danger)" }}
       />
 
       <div className="relative z-10 p-5">
@@ -976,15 +979,17 @@ function EcoEnergyWidget() {
           <span
             className="text-xs font-bold px-2.5 py-1 rounded-full"
             style={{
-              background: isSurplus
+              background: isSurplus == null
+                ? "transparent"
+                : isSurplus
                 ? "rgba(var(--accent-success-rgb), 0.10)"
                 : "rgba(var(--accent-danger-rgb), 0.10)",
-              border: `1px solid ${isSurplus ? "rgba(var(--accent-success-rgb), 0.25)" : "rgba(var(--accent-danger-rgb), 0.25)"}`,
-              color: isSurplus ? "var(--accent-success)" : "var(--accent-danger)",
+              border: `1px solid ${isSurplus == null ? "var(--border-subtle)" : isSurplus ? "rgba(var(--accent-success-rgb), 0.25)" : "rgba(var(--accent-danger-rgb), 0.25)"}`,
+              color: isSurplus == null ? "var(--text-muted)" : isSurplus ? "var(--accent-success)" : "var(--accent-danger)",
               fontFamily: "'Outfit', sans-serif",
             }}
           >
-            {isSurplus ? `+${netW} W` : `−${netW} W`}
+            {isSurplus == null ? "Net: no reading" : isSurplus ? `+${netW} W` : `−${netW} W`}
           </span>
         </div>
 
@@ -1013,12 +1018,12 @@ function EcoEnergyWidget() {
                 className="font-black text-lg tabular-nums leading-none"
                 style={{ color: `var(${cssVar})`, fontFamily: "'JetBrains Mono', monospace" }}
               >
-                <AnimatedWatt value={val} />
+                {val == null ? "—" : <AnimatedWatt value={val} />}
                 <span
                   className="text-[10px] font-medium opacity-50 ml-0.5"
                   style={{ fontFamily: "'Outfit', sans-serif" }}
                 >
-                  W
+                  {val == null ? "no reading" : "W"}
                 </span>
               </p>
             </div>
@@ -1059,7 +1064,7 @@ function EcoEnergyWidget() {
                 className="text-[10px] font-bold ml-auto tabular-nums"
                 style={{ color: "var(--text-muted)", fontFamily: "'JetBrains Mono', monospace" }}
               >
-                <AnimatedWatt value={val} />W
+                {val == null ? "—" : <><AnimatedWatt value={val} />W</>}
               </span>
             </div>
           ))}
@@ -1071,17 +1076,18 @@ function EcoEnergyWidget() {
         {/* Activity bar chart — last 7 readings */}
         {hasHistory && (() => {
           const bars = chartData.slice(-7);
-          const maxVal = Math.max(...bars.flatMap(d => [d.solar, d.total]), 1);
+          const maxVal = Math.max(...bars.flatMap(d => [d.solar ?? 0, d.total ?? 0]), 1);
           return (
             <div className="flex items-end gap-1" style={{ height: 56 }}>
               {bars.map((d, i) => {
-                const sH = Math.round((d.solar / maxVal) * 48);
-                const tH = Math.round((d.total / maxVal) * 48);
+                // A missing reading draws no bar and says so on hover; it is not a 0 W bar.
+                const sH = Math.round(((d.solar ?? 0) / maxVal) * 48);
+                const tH = Math.round(((d.total ?? 0) / maxVal) * 48);
                 return (
                   <div
                     key={i}
                     className="flex-1 flex flex-col items-center justify-end gap-0.5 group/bar"
-                    title={`Solar: ${d.solar}W · Load: ${d.total}W`}
+                    title={`Solar: ${d.solar == null ? "no reading" : `${d.solar}W`} · Load: ${d.total == null ? "no reading" : `${d.total}W`}`}
                     style={{ height: 56 }}
                   >
                     {/* Load bar (background) */}
@@ -1097,14 +1103,14 @@ function EcoEnergyWidget() {
                       <div
                         className="absolute bottom-0 left-0 right-0 rounded-sm"
                         style={{
-                          height: Math.min(Math.max(sH, d.solar > 0 ? 3 : 0), Math.max(tH, 4)),
+                          height: Math.min(Math.max(sH, (d.solar ?? 0) > 0 ? 3 : 0), Math.max(tH, 4)),
                           background: "rgba(251,191,36,0.75)",
                           transition: "height 0.3s ease",
                         }}
                       />
                     </div>
                     <span className="text-[7px] font-bold opacity-0 group-hover/bar:opacity-100 transition-opacity" style={{ color: "var(--text-muted)" }}>
-                      {Math.round(d.solar / 100) > 0 ? `${Math.round(d.solar / 100) / 10}k` : "—"}
+                      {d.solar != null && Math.round(d.solar / 100) > 0 ? `${Math.round(d.solar / 100) / 10}k` : "—"}
                     </span>
                   </div>
                 );
