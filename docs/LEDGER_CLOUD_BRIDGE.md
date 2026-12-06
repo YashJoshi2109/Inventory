@@ -165,42 +165,56 @@ with before and after. `LEDGER_INGEST_ENABLED` is the default until an admin fir
 says, and the switch refuses to turn on (409).
 
 - **off**: rows are stored and shown on the Ledger page; Postgres is untouched.
-- **dry_run**: every push runs the ingester inside a savepoint, records the report
-  ("would apply 3, hold 1", with one line per change) and rolls everything back.
+- **dry_run**: every push runs the ingester inside a savepoint over every waiting row (all
+  pages, with the total), records the report ("would apply 3, hold 1", with one line per change)
+  and rolls everything back.
 - **on**: every push applies new rows, and every pull applies anything not yet applied before
   it answers, so a phone sees the result in the same round trip. Cloud Run throttles CPU between
   requests, so there is no background worker; an admin can also run it from the Ledger page
-  ("Apply new scans now", "Run a dry run now") or `POST /api/v1/ledger/cloud/ingest/run`.
+  ("Apply new scans now", "Run a dry run now") or `POST /api/v1/ledger/cloud/ingest/run`;
+  those runs are audited.
+- **The first switch to On** starts from the rows that arrive after it. The rows the relay
+  already holds are left as history unless the admin ticks "Also apply the N scans recorded
+  before now" (`include_history`). A dry run before that shows what they would do.
+- **force-off** stops every stock write: runs, "apply now", resolving a conflict and retrying a
+  held row all answer 409. Leaving a review unapplied (with or without voiding) stays possible.
+- A push or pull never waits for another run: it tries the ingest lock and skips when it is
+  taken; the run holding it, or the next request, applies the rows.
 
 ### Mapping: a device row to a cloud event
 
-The quantity is 1 per scan unless the row's notes carry `qty=N`. "Stock" below means the
-item's `stock_levels` at the moment the row is applied.
+The quantity is 1 per scan unless the row's notes carry `qty=N` (at most 10 000; more is held).
+"Stock" below means the item's `stock_levels` at the moment the row is applied, read with the
+rows locked (`FOR UPDATE`) so a cloud write in progress is waited for, not raced. An open loan is
+the item's latest stock-out with a borrower that no return has brought back and no void undid.
 
 | Device row | Cloud stock now | Cloud event (`source='ledger'`) | Otherwise held as |
 |---|---|---|---|
 | `place` (or a location with no command) on L | already on L | none (`noop`) | |
-| | nowhere | `STOCK_IN` qty to L | |
+| | nowhere, out on loan | `STOCK_IN` to L that returns the loan | |
+| | nowhere, no loan | `STOCK_IN` qty to L | |
 | | on exactly one other shelf S | `TRANSFER` min(qty, S's units) S→L | |
 | | on several shelves, not L | | `ambiguous_shelf` |
 | `count` on L | some on L | `CYCLE_COUNT` qty at L, balances unchanged | `count_mismatch` when none on L |
 | `checkout` | one shelf S with ≥ qty (or the row's own L) | `STOCK_OUT` qty from S, `borrower` = the row's user | `insufficient_stock`, `ambiguous_shelf` |
-| `return` | | `STOCK_IN` qty to the row's L, else the shelf of the item's last `STOCK_OUT` | `no_shelf` |
+| `return` | an open loan | `STOCK_IN` of at most the loan's units, to the row's L, else the shelf the loan left; the loan is then returned, once | `no_shelf` when there is no open loan: a return never invents stock |
 | `missing` on L | | never applied by itself | `missing` |
 | scan with no place and no command | | none (`skipped`: "seen") | |
 | `observation` (RFID), `location`, `command` | | none (`skipped`) | |
-| `correction void` of an applied row | | the inverse event (`STOCK_IN`↔`STOCK_OUT`, `TRANSFER` back), under the void's id | `reversal_blocked` when the units moved on |
+| `correction void` of an applied row | | the inverse of the row and every amend applied on it, as one event, under the void's id; once per target, however many voids or resolutions name it; a returned loan is not undone again | `reversal_blocked` when the units moved on |
 | `correction void` of a held row | | none; the held row becomes `voided` | |
-| `correction amend` of an applied placement | | one `TRANSFER` from the shelf it put units on to the amended one | `unsupported` for other kinds |
-| `correction amend` / `confirmation` of an unapplied scan | | the scan as corrected (core/corrections.ts `apply`), under the correction's id | as for that scan |
+| `correction amend` of an applied placement | | one `TRANSFER` from the shelf the last amend left the units on to the new one | `unsupported` for other kinds |
+| `correction amend` / `confirmation` of an unapplied scan (held, unplaced) | | the scan as corrected (core/corrections.ts `apply`), under the correction's id; the original is then superseded and never applied as well | as for that scan; an amend of a scan held in a conflict waits for the resolution |
 | item `add` | id unknown, no label in use | new item: `ledger_item_id` = the device's id, `ledger_origin` = the device, its GTIN/serial/EPC as barcodes | `id_collision` (id used elsewhere), `possible_duplicate` (a label already on a cloud item) |
-| item `revise` / `retire` | | rename, recategorise, add labels; `is_active=false` | `unknown_item` |
+| item `revise` / `retire` of an item that device registered | | rename, recategorise, add labels; `is_active=false`; a blank column clears nothing | `unknown_item`; `retired_item` for a revise of a retired item (re-activation is a cloud admin's) |
+| item `revise` / `retire` of any other item | | none | `foreign_item`: the cloud cannot see the device's admin PIN (manual §2.1), so a change to an item the cloud or another device created waits for a cloud admin |
 
 Before any of this: an unknown item (not a real cloud item: sandbox items are never matched) is
 `unknown_item`; an unknown location (no cloud shelf, no shelf ruling, no printed cloud label) is
-`unknown_location`; a retired cloud item is `retired_item`; a timestamp outside the contract is
-`malformed`. Rows held for an unknown item or shelf are retried on every run, so a later item
-registration or shelf ruling applies them.
+`unknown_location`; a retired cloud item is `retired_item`; a timestamp outside the contract, or
+outside 2000–2099 (a reset clock, year 9999), is `malformed`. Rows held for an unknown item or
+shelf are retried on every run, least recently tried first, and keep their one review entry
+however often they are retried, so a later item registration or shelf ruling applies them.
 
 ### Exactly once, and no echo
 
@@ -209,8 +223,11 @@ registration or shelf ruling applies them.
   so a row cannot be applied twice, however often it is pushed or ingested.
 - `ledger_ingest` records each row's outcome under the same `event_id`; a row already recorded
   is skipped. Runs take a transaction advisory lock, so two Cloud Run instances ingesting at
-  once take turns (tested with four concurrent runs). Each row runs in its own savepoint: a
-  failure is logged with the row's id and held for review with its cause, and the rest go on.
+  once take turns (tested with four concurrent runs). Each row runs in its own savepoint, and
+  anything that goes wrong with it — a database error, a value nothing anticipated — is logged
+  with the row's id and held for review with its cause, and the rest go on: one row can never
+  stop the cursor. `ledger_reversals` records each undone event once, so neither a second void
+  nor a conflict resolution can undo it again.
 - Nothing the ingester writes returns to the relay as a cloud row. It runs with
   `ledger.ingesting = on`, and the outbox triggers enqueue nothing while that is set; besides,
   the event trigger never enqueues an event whose `source` starts with `ledger` or whose envelope
@@ -251,7 +268,10 @@ rows the status algorithm does not read, so single-location status is unchanged:
 Each row states the whole balance, never a change, so the latest one is the balance and a missed
 or repeated row cannot drift a count. A trigger on `stock_levels` owes one per changed item,
 whatever wrote it (an event, an import, a direct edit); ten moves in one request owe one row; an
-unchanged balance publishes nothing. `ledger/core/stock.ts` reads them; the phone and desktop
+unchanged balance publishes nothing. The trigger updates a pending row instead of skipping it, so
+a change made while a delivery is publishing that row waits for it and is owed again, never lost.
+Devices believe stock rows from the cloud device only (its id comes with the location catalog);
+one from any other device is ignored, so no phone can pin a balance. `ledger/core/stock.ts` reads them; the phone and desktop
 show "3 × LOC-F1" beside the status, and "not counted" for an item with no stock row. No contract
 column changed; `stock` is a new `command_context` value, flagged for Dr. Jones.
 
@@ -319,14 +339,16 @@ rows); barcode add/remove (revise); category rename (revise of each item in it).
    Each phone sync now records what it *would* change; read it under "Last dry run" on the Ledger
    page and resolve anything held before going further.
 5. **Enable:** switch to **On** (it asks first). From the next phone or desktop sync, scans move
-   cloud stock; anything the cloud cannot decide waits under **Needs review**.
+   cloud stock; anything the cloud cannot decide waits under **Needs review**. Scans already in
+   the relay are not applied unless "Also apply the N scans recorded before now" is ticked.
 6. **Roll back:**
    - *Stop applying, keep everything:* switch to **Off**, or set `LEDGER_INGEST_ENABLED=force-off`
      on the Cloud Run service (it overrides the switch). Events already applied stay; each is
      an ordinary inventory event with `source='ledger'` and the device's `event_id`, so they can be
      listed (`SELECT … FROM inventory_events WHERE source LIKE 'ledger%'`) and corrected as any
      event is, with a void row from a device or an adjustment in the cloud.
-   - *Remove the code:* revert the merge, then `alembic downgrade 017_ledger_outbox`. It restores
+   - *Remove the code:* revert the merge, then `alembic downgrade 017_ledger_outbox`. It refuses
+     while a resolution's void row is still unpublished (deliver it first). It restores
      017's trigger functions, drops the stock trigger, the three tables, the column and the
      indexes, and deletes unpublished outbox debts of the new kinds. Published stock rows stay in
      the relay (it never deletes) and are ignored by a device without `core/stock.ts`.
@@ -380,3 +402,7 @@ The databases were dropped afterwards; only counts were kept.
   confirm, and the Python reference to read them if the desktop baseline should show counts.
 - An item spread over several shelves still shows one place (the latest placement); quantities
   per shelf now sit beside it.
+- **No CHECK (quantity >= 0) on `stock_levels`.** The ingester never takes stock below zero (it
+  locks the rows and holds what it cannot carry out), and the copy of production holds no negative
+  balance, but the cloud app deliberately lets a manager stock out past zero
+  (`override_negative`); a constraint would turn that feature into an error. A decision for the lab.
