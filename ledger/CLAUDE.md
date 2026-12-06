@@ -122,19 +122,26 @@ fails honestly over one that reads as finished:
   it: `ENERGY_COLUMNS` is still a schema with no reader behind it.
 - Fixed 2026-12-05: `POST /api/mirror` now reports collisions and refuses rows another
   device wrote (`foreignRefused`).
-- Item ids are `ITM-NNNN`, max+1 per device, the same rule as the baseline. Two devices
-  can mint the same id; `buildRegistry` now reports that as an `id-collision` conflict,
-  and the conflict queue lists it, but nothing resolves it, and unique allocation needs a ruling from Jones
-  (`docs/QUESTIONS_FOR_DR_JONES_2026-08.md`, question 5, in the parent repository).
+- Fixed 2026-12-06: new item ids are `ITM-<install>-<n>` (`core/items.ts`), the shape
+  the cloud's migration 014 and the baseline's `format_item_id` mint, so two devices no
+  longer mint the same id. Rows already written as `ITM-NNNN` keep their ids, and
+  `buildRegistry` still reports an old collision as an `id-collision` conflict that
+  nothing resolves.
 - The RFID program writes zone names (`Zone A (Battery Storage)`); we expect `LOC-*` codes,
   and `core/normalize.ts` upper-cases them for display. The vocabulary is not yet agreed.
 - Acceptance test 8 has been satisfied by a probe-tested pattern scan, not by `gitleaks`.
-- **A cycle count does not yet mark anything missing.** The station sheet says "CMD-DONE
-  marks whatever wasn't found as missing", and the count session is logged correctly, but no
-  status is derived from it. The contract blocks the obvious implementation: the status
-  vocabulary in manual §2 is `on-shelf-X | checked-out-by-N | in-zone-Y | conflict |
-  unknown`, with no "missing", so inventing one would break the cross-team contract. Open
-  question for Jones.
+- Fixed 2026-12-06: CMD-DONE during a count shows a summary, and on confirmation writes a
+  `command` row with `command_context=missing` per item status placed there that the
+  count did not see (`core/cycleCount.ts`). Status reads it as the reference reads its own
+  verdict: `unknown`, labelled "missing from <place> (cycle count)", so the contract's
+  status vocabulary is unchanged. The reference writes the verdict as `event_type=count`,
+  outside the contract enum; `fixtures/golden/cycle-count-missing` records the difference.
+- **Admin changes cannot be made on a phone.** The PIN never leaves a laptop, so revise,
+  retire, relabel and RFID settings are laptop-only; the phone says so.
+- **The RFID pipeline's live input is desktop-only.** The browser on host.py and the
+  phone import handheld exports; live reads (push endpoint, LLRP) need the desktop
+  program. `desktop/src/llrp/` is tested against a simulated R700, not yet a real one.
+  Every row shape this program writes is listed in `docs/ROW_SHAPES.md`.
 - **`category = demo` is not applied anywhere.** `isReservedDemoIdentifier` recognises the
   reserved `AAA`/`ZZZ` identifiers, but the rule that such a tag is labelled demo and left
   out of inventory counts is not enforced on import yet.
