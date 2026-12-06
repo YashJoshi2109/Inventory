@@ -602,7 +602,7 @@ function CountSummaryCard({ summary, locations, onCommit, onKeepCounting, busy }
       ) : <p>Everything expected here was found.</p>}
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="touch" onClick={onCommit} disabled={busy} loading={busy}>
-          {missing ? `Mark ${missing} missing and finish` : "Finish count"}
+          {missing ? `Mark ${missing} missing and finish` : "Record the count"}
         </Button>
         <Button type="button" size="touch" variant="secondary" onClick={onKeepCounting}>Keep counting</Button>
       </div>

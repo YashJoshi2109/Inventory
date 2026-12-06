@@ -396,11 +396,11 @@ test("Doherty and Fitts on the new flows: a count's summary is fed back in time,
   expect(done.doneMs, "CMD-DONE: count summary painted").toBeLessThan(BUDGETS.scanOutcomeMs);
   const summary = page.getByTestId("count-summary");
   await expect(summary).toBeVisible();
-  for (const name of ["Finish count", "Keep counting"]) {
+  for (const name of ["Finish count", "Record the count", "Keep counting"]) {
     const box = await page.getByRole("button", { name, exact: true }).boundingBox();
     expect(box!.height, name).toBeGreaterThanOrEqual(44);
   }
-  await summary.getByRole("button", { name: "Finish count", exact: true }).click();
+  await summary.getByRole("button", { name: "Record the count", exact: true }).click();
 
   await tab(page, "items");
   await page.getByRole("button", { name: "Relabel", exact: true }).click();
