@@ -57,7 +57,7 @@ export interface DesktopApi {
    * observations wait in data/rfid_outbox.jsonl until the page writes them.
    */
   rfidStatus(): Promise<ReaderStatus>;
-  rfidTake(): Promise<ReaderInput[]>;
+  rfidTake(): Promise<{ outbox: string; inputs: ReaderInput[] }>;
   rfidAck(throughId: number): Promise<void>;
   /** Raw reads from a batch import, into data/raw_rfid/. */
   rfidArchive(rows: RawRfidRow[]): Promise<void>;
@@ -73,6 +73,8 @@ export interface DesktopApi {
    */
   adminSession(pin: string): Promise<string>;
   adminSessionClose(): Promise<void>;
+  /** Extend the main process's session; false when it has ended there. */
+  adminSessionTouch(token: string): Promise<boolean>;
 }
 
 /** The global the preload script defines. */
@@ -222,6 +224,7 @@ export class DesktopReader implements ReaderChannel {
 export class DesktopAdminSessions implements AdminSessionIssuer {
   constructor(private readonly api: DesktopApi) {}
   open(pin: string): Promise<string> { return this.api.adminSession(pin); }
+  refresh(token: string): Promise<boolean> { return this.api.adminSessionTouch(token); }
   close(): Promise<void> { return this.api.adminSessionClose(); }
 }
 

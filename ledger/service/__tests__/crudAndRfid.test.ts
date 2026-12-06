@@ -235,7 +235,8 @@ describe("live reader input", () => {
     queue: ReaderInput[] = [];
     acked = 0;
     async status(): Promise<ReaderStatus> { throw new Error("not used"); }
-    async take() { return this.queue.filter((i) => i.id > this.acked); }
+    outbox = "outbox-1";
+    async take() { return { outbox: this.outbox, inputs: this.queue.filter((i) => i.id > this.acked) }; }
     async ack(id: number) { this.acked = id; }
     async configure(): Promise<ReaderStatus> { throw new Error("not used"); }
     async pushKey() { return "k"; }
@@ -278,7 +279,8 @@ describe("review findings 3, 7, 8 and 11", () => {
     acked = 0;
     failAcks = 0;
     async status(): Promise<ReaderStatus> { throw new Error("not used"); }
-    async take() { return this.queue.filter((i) => i.id > this.acked); }
+    outbox = "outbox-1";
+    async take() { return { outbox: this.outbox, inputs: this.queue.filter((i) => i.id > this.acked) }; }
     async ack(id: number) {
       if (this.failAcks > 0) { this.failAcks--; throw new Error("crashed before the acknowledgement"); }
       this.acked = id;
@@ -355,7 +357,7 @@ describe("review finding 11: an unlocked session reaches the process that re-che
     const seen: string[] = [];
     const reader: ReaderChannel = {
       status: async () => { throw new Error("not used"); },
-      take: async () => [], ack: async () => undefined,
+      take: async () => ({ outbox: "o", inputs: [] }), ack: async () => undefined,
       configure: async (_c, credential) => { seen.push(credential); throw new Error("stop here"); },
       pushKey: async (credential) => { seen.push(credential); return "key"; },
     };
@@ -363,7 +365,7 @@ describe("review finding 11: an unlocked session reaches the process that re-che
     const svc = new LedgerService({
       store: new MemoryLedgerStore({ deviceId: "INV-T" }), reader,
       config: { ...DEFAULT_CONFIG, adminPinSha256: await sha256(PIN) },
-      adminSessions: { open: async (pin) => { opened.push(pin); return "adm_token"; }, close: async () => undefined },
+      adminSessions: { open: async (pin) => { opened.push(pin); return "adm_token"; }, refresh: async () => true, close: async () => undefined },
     });
     svc.setUser("maria");
     expect(await svc.unlockAdmin(PIN)).toBe(true);
@@ -375,3 +377,140 @@ describe("review finding 11: an unlocked session reaches the process that re-che
     await expect(svc.readerPushKey("")).rejects.toBeInstanceOf(AdminRefusedError);
   });
 });
+
+describe("second review: handheld counts, transient failures, sessions, shared identifiers", () => {
+  class Outbox implements ReaderChannel {
+    queue: ReaderInput[] = [];
+    acked = 0;
+    async status(): Promise<ReaderStatus> { throw new Error("not used"); }
+    async take() { return { outbox: "o1", inputs: this.queue.filter((i) => i.id > this.acked) }; }
+    async ack(id: number) { this.acked = id; }
+    async configure(): Promise<ReaderStatus> { throw new Error("not used"); }
+    async pushKey() { return "k"; }
+  }
+  const pull = (id: number, value: string, reader = "rp902-a"): ReaderInput => ({ id, kind: "scan", value, handheld: { reader_id: reader } });
+
+  it("1: a handheld count runs to the end: CMD-DONE writes missing and done with its delivery, and the count closes", async () => {
+    const reader = new Outbox();
+    const { service, store } = await station({ reader });
+    await service.addItem({ description: "A", serial_number: "T-0001" });
+    await service.addItem({ description: "B", serial_number: "T-0002" });
+    for (const c of ["LOC-BACK-A1", "T-0001", "LOC-BACK-A1", "T-0002"]) await service.scan(c);
+    reader.queue.push(pull(1, "LOC-BACK-A1"), pull(2, "CMD-CYCLE-COUNT"), pull(3, "T-0001"), pull(4, "CMD-DONE"), pull(5, "T-0001"));
+    await service.takeReaderInput();
+    const rows = await store.getEvents();
+    expect(rows.filter((e) => e.command_context === "missing").map((e) => e.value)).toHaveLength(1);
+    expect(rows.filter((e) => e.command_context === "done")).toHaveLength(1);
+    expect(rows.at(-1)).toMatchObject({ value: "T-0001", command_context: "" });   // after CMD-DONE: not a count
+    expect(service.openCounts()).toEqual([]);
+    expect(await store.delivered("reader-outbox:o1")).toBe(5);
+  });
+
+  it("1: an open handheld count is listed, can be recorded from the station, and ends unwritten after its idle time", async () => {
+    const reader = new Outbox();
+    const { service, store, advance } = await station({ reader });
+    await service.addItem({ description: "A", serial_number: "T-0001" });
+    reader.queue.push(pull(1, "LOC-BACK-A1", "rp902-b"), pull(2, "CMD-CYCLE-COUNT", "rp902-b"));
+    await service.takeReaderInput();
+    expect(service.openCounts()).toMatchObject([{ station: "rp902-b", place: "LOC-BACK-A1", seen: 0 }]);
+    await service.commitCount("rp902-b");
+    expect((await store.getEvents()).filter((e) => e.command_context === "done")).toHaveLength(1);
+
+    reader.queue.push(pull(3, "LOC-BACK-A1", "rp902-b"), pull(4, "CMD-CYCLE-COUNT", "rp902-b"));
+    await service.takeReaderInput();
+    expect(service.openCounts()).toHaveLength(1);
+    advance(31 * 60);
+    expect(service.openCounts()).toEqual([]);
+    reader.queue.push(pull(5, "T-0001", "rp902-b"));
+    await service.takeReaderInput();
+    expect((await store.getEvents()).at(-1)?.command_context).toBe("");
+  });
+
+  it("3: a store failure is not a refusal: nothing is acknowledged, and the scan is written on the next take", async () => {
+    const reader = new Outbox();
+    const { service, store } = await station({ reader });
+    const real = store.appendEvent.bind(store);
+    let fail = 1;
+    store.appendEvent = async (...args) => {
+      if (fail-- > 0) { const e = new Error("quota exceeded"); e.name = "QuotaExceededError"; throw e; }
+      return real(...args);
+    };
+    reader.queue.push(pull(1, "E28011700000020F1AD9C0A1"));
+    await expect(service.takeReaderInput()).rejects.toThrow(/quota exceeded/);
+    expect(reader.acked).toBe(0);
+    expect(await store.delivered("reader-outbox:o1")).toBe(0);
+    expect(await store.getEvents()).toEqual([]);
+    await service.takeReaderInput();
+    expect(await store.getEvents()).toHaveLength(1);
+    expect(reader.acked).toBe(1);
+  });
+
+  it("8: a duplicated outbox id is written once, and ids that go backwards are skipped", async () => {
+    const reader = new Outbox();
+    const { service, store } = await station({ reader });
+    reader.queue.push(pull(1, "LOC-BACK-A1"), pull(2, "E28011700000020F1AD9C0A1"), pull(2, "E28011700000020F1AD9C0A1"));
+    await service.takeReaderInput();
+    expect(await store.getEvents()).toHaveLength(2);
+  });
+
+  it("8: a new outbox (the file lost and minted again) is its own delivery channel", async () => {
+    const reader = new Outbox();
+    const { service, store } = await station({ reader });
+    reader.queue.push(pull(1, "LOC-BACK-A1"));
+    await service.takeReaderInput();
+    const fresh = new Outbox();
+    const svc2 = new LedgerService({ store, reader: fresh, config: DEFAULT_CONFIG });
+    svc2.setUser("maria");
+    fresh.take = async () => ({ outbox: "o2", inputs: [pull(1, "LOC-BACK-B2")] });
+    await svc2.takeReaderInput();
+    expect((await store.getEvents()).map((e) => e.value)).toEqual(["LOC-BACK-A1", "LOC-BACK-B2"]);
+  });
+
+  it("7: when the main process's session has ended, the page locks and asks for the PIN", async () => {
+    let alive = true;
+    const svc = new LedgerService({
+      store: new MemoryLedgerStore({ deviceId: "INV-T" }),
+      config: { ...DEFAULT_CONFIG, adminPinSha256: await sha256(PIN) },
+      adminSessions: { open: async () => "adm_token", refresh: async () => alive, close: async () => undefined },
+    });
+    svc.setUser("maria");
+    const a = await svc.addItem({ description: "Scope" });
+    await svc.unlockAdmin(PIN);
+    await svc.reviseItem(a.item_id, { description: "Scope 2" });
+    alive = false;
+    await expect(svc.reviseItem(a.item_id, { description: "Scope 3" })).rejects.toThrow(/session has ended/);
+    expect(svc.isAdminUnlocked()).toBe(false);
+  });
+
+  it("4: an item that shares an identifier in legacy data can still be revised, and restoring onto a live holder is refused", async () => {
+    const { service, store } = await station();
+    const EPC = "E28011700000020F1AD9C0C3";
+    const row = (event_id: string, item_id: string, action: string, description: string, t: string) =>
+      ({ event_id, item_id, action, description, category: "", gtin: "", serial_number: "", epc: EPC, user: "x", datetime_utc: t });
+    await store.importRows({ items: [
+      row("INV-A-I-000001", "ITM-A-0001", "add", "Scope", "2026-12-01T00:00:00Z"),
+      row("INV-B-I-000001", "ITM-B-0001", "add", "Probe", "2026-12-01T00:00:01Z"),
+      row("INV-C-I-000001", "ITM-C-0001", "add", "Old meter", "2026-11-01T00:00:00Z"),
+      row("INV-C-I-000002", "ITM-C-0001", "retire", "Old meter", "2026-11-02T00:00:00Z"),
+    ] });
+    await service.reviseItem("ITM-A-0001", { description: "Scope, 4 channel" }, { pin: PIN });
+    expect((await service.getStatus()).conflicts.map((c) => c.kind)).toContain("identifier-clash");
+    await expect(service.restoreItem("ITM-C-0001", "found it", { pin: PIN })).rejects.toThrow(/now carried by ITM-A-0001/);
+  });
+
+  it("8: a scan does not rebuild the registry while the item master is unchanged", async () => {
+    const { service, store } = await station();
+    const items = Array.from({ length: 30_000 }, (_, i) => ({
+      event_id: `INV-X-I-${String(i + 1).padStart(6, "0")}`, item_id: `ITM-X-${String(i + 1).padStart(5, "0")}`, action: "add",
+      description: `Item ${i}`, category: "", gtin: "", serial_number: `T-${String(i).padStart(5, "0")}`, epc: "", user: "x", datetime_utc: "2026-12-01T00:00:00Z",
+    }));
+    await store.importRows({ items });
+    await service.scan("T-00001");                    // the first scan builds it
+    const started = performance.now();
+    for (let i = 0; i < 40; i++) await service.scan(`T-${String(i).padStart(5, "0")}`);
+    expect(performance.now() - started).toBeLessThan(REGISTRY_SCANS_BUDGET_MS);
+  });
+});
+
+/** 40 scans over a 30k-item master once the registry is built (rebuilding it each time took several seconds). */
+const REGISTRY_SCANS_BUDGET_MS = 1500;

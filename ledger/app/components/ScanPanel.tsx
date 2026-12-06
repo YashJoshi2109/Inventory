@@ -4,7 +4,7 @@ import {
 } from "lucide-react";
 import { Badge, Button, Card, Page, PageHeader, SectionTitle, cn } from "@sear/ui";
 import type { LedgerService } from "../../service/ledgerService.ts";
-import type { CountSummary, ScanOutcome } from "../../service/types.ts";
+import type { CountSummary, OpenCount, ScanOutcome } from "../../service/types.ts";
 import { CameraScanner } from "./CameraScanner.tsx";
 import { ScanGuide } from "./ScanGuide.tsx";
 import { LoadFromCloudButton, type CloudLoad } from "./CloudFirstRun.tsx";
@@ -93,6 +93,8 @@ export function ScanPanel({
   const [standing, setStanding] = useState<
     { command: string; locationLabel: string; secondsRemaining: number | null } | null>(null);
   const [confirmTo, setConfirmTo] = useState("");
+  /** Counts a handheld opened and has not finished, so someone at the station can record them. */
+  const [handheldCounts, setHandheldCounts] = useState<OpenCount[]>([]);
   /** A count is being written: its button stays disabled until it is. */
   const [committing, setCommitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -124,6 +126,7 @@ export function ScanPanel({
       setStanding(m ? {
         command: m.command, locationLabel: m.locationLabel, secondsRemaining: m.secondsRemaining,
       } : null);
+      setHandheldCounts(service.openCounts().filter((c) => c.station));
     }, 250);
     return () => clearInterval(t);
   }, [service]);
@@ -176,6 +179,23 @@ export function ScanPanel({
     } finally {
       setCommitting(false);
       inputRef.current?.focus();
+    }
+  }
+
+  async function recordHandheldCount(station: string) {
+    if (committing) return;
+    setError(null);
+    setCommitting(true);
+    try {
+      const summary = await service.commitCount(station);
+      historyKey.current += 1;
+      const key = historyKey.current;
+      setHistory((h) => [{ seq: key, raw: `${station} count`, summary: `${summary.missing.length} marked missing`, tone: "primary" as Tone }, ...h].slice(0, 6));
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCommitting(false);
     }
   }
 
@@ -322,6 +342,28 @@ export function ScanPanel({
 
             {__LEDGER_PWA__ && <CameraScanner onScan={(v) => void logScan(v)} />}
           </Card>
+
+          {handheldCounts.length > 0 && (
+            <div className="glass rounded-2xl p-4 space-y-2" data-testid="handheld-counts">
+              <p className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>Counts open on handhelds</p>
+              <ul className="space-y-2">
+                {handheldCounts.map((c) => (
+                  <li key={c.station} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <span style={{ color: "var(--text-secondary)" }}>
+                      <span className="font-mono">{c.station}</span> counting {c.placeLabel}, {c.seen} found so far
+                    </span>
+                    <Button type="button" size="touch" variant="secondary" disabled={committing}
+                            onClick={() => void recordHandheldCount(c.station)}>
+                      Record the count from {c.station}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                A handheld's CMD-DONE records its count by itself; an open count with no scan for half an hour ends unrecorded.
+              </p>
+            </div>
+          )}
 
           <ArmedCard standing={standing} armed={armed}
                      onFinishCount={standing?.command === "cycle-count" ? () => void finishCount() : undefined} />

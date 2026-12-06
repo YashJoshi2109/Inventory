@@ -32,7 +32,7 @@ import {
   type SyncChannel, type SyncReport, type SyncStatus,
   type CloudChannel, type CloudSyncReport, type CloudSyncStatus,
   type MovementSummary, type RawArchive, type ReaderChannel, type ReaderConfigChange, type ReaderStatus,
-  type RfidSettings, type RfidSettingsStore, type PhotoStore, type AdminSessionIssuer,
+  type RfidSettings, type RfidSettingsStore, type PhotoStore, type AdminSessionIssuer, type OpenCount,
 } from "./types.ts";
 import { DEFAULT_RFID_TUNING, validateAntennaMap, validateTuning } from "../core/rfid.ts";
 import { BatchRefusedError, parseBatch, planBatch, type BatchPlan, type BatchProblem } from "../core/rfidImport.ts";
@@ -42,7 +42,7 @@ import { ADMIN_SESSION_MS, LocalPinVerifier, NoAdminOnThisDevice, type PinVerifi
 
 export { ADMIN_SESSION_MS } from "./pin.ts";
 import {
-  COMMAND_IDLE_SECONDS, canonicalLocationCode, commandFor, mergeLocationCatalog,
+  COMMAND_IDLE_SECONDS, COUNT_IDLE_SECONDS, canonicalLocationCode, commandFor, mergeLocationCatalog,
   type CommandVerb, type LocationCatalog,
 } from "../core/locations.ts";
 import { parseCatalog } from "../core/catalog.ts";
@@ -144,6 +144,19 @@ export class AdminRefusedError extends Error {
   }
 }
 
+/**
+ * A scan refused for what it is (an empty code, a handheld field that is not
+ * a measurement), never for the state of the store. Only these are dropped
+ * from the reader outbox; any other failure leaves the input to be offered
+ * again.
+ */
+export class ScanRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ScanRefusedError";
+  }
+}
+
 /** An item draft the master will not take; one message per field, for the form. */
 export class ItemDraftError extends Error {
   constructor(readonly errors: FieldError[]) {
@@ -224,6 +237,14 @@ export class LedgerService {
    * Upper-cased value -> upper-cased code.
    */
   private readonly locationAliases = new Map<string, string>();
+  /**
+   * The registry of the last item master seen, rebuilt only when the master
+   * changed. Rows are only ever added, so the count and the first and last
+   * event ids identify a master; building one at 100k rows takes long enough
+   * that doing it on every scan would break the Doherty budget.
+   */
+  private registryCache: { key: string; registry: ReturnType<typeof buildRegistry> } | null = null;
+
   /** The reader take in progress, so two never run at once. */
   private taking: Promise<{ observations: number; scans: number; refused: string[] }> | null = null;
   /** addItem calls queue behind this so two never read the same max id. */
@@ -317,6 +338,15 @@ export class LedgerService {
     return (this.config.commandIdleSeconds ?? COMMAND_IDLE_SECONDS) * 1000;
   }
 
+  /**
+   * A count left open this long with no scan ends unwritten, as the
+   * reference's does (COUNT_IDLE_SECONDS): a handheld that never sent
+   * CMD-DONE must not turn every later trigger pull into a count.
+   */
+  private countIdleMs(): number {
+    return COUNT_IDLE_SECONDS * 1000;
+  }
+
   getArmed(station: Station = this.keyboard): { location: string; label: string; msRemaining: number } | null {
     const armed = station.armed;
     if (!armed || armed.kind !== "location") return null;
@@ -403,13 +433,18 @@ export class LedgerService {
   } = {}): Promise<ScanOutcome> {
     if (!this.user) throw new Error("pick your name before scanning");
     const code = (raw ?? "").trim();
-    if (!code) throw new Error("empty scan");
+    if (!code) throw new ScanRefusedError("empty scan");
 
     const st = opts.source ? this.stationFor(opts.source) : this.keyboard;
     const classification = this.classify(code);
     const mode = opts.mode ?? "auto";
     // Checked before anything is written: a bad field refuses the whole scan.
-    const handheld = handheldColumns(opts.handheld);
+    let handheld: ReturnType<typeof handheldColumns>;
+    try {
+      handheld = handheldColumns(opts.handheld);
+    } catch (e) {
+      throw new ScanRefusedError(e instanceof Error ? e.message : String(e));
+    }
 
     if (classification.kind === "command" && classification.command) {
       return this.runCommand(st, classification.command, classification.value, opts.delivery);
@@ -449,7 +484,8 @@ export class LedgerService {
         command = standing.command === "cycle-count" ? "count" : standing.command;
         location = standing.location;
         if (st.mode && st.mode.expiresAtMs !== null) {
-          st.mode.expiresAtMs = this.nowMs() + this.idleMs();   // idle, not elapsed
+          // Idle, not elapsed.
+          st.mode.expiresAtMs = this.nowMs() + (st.mode.count ? this.countIdleMs() : this.idleMs());
         }
       } else {
         const armed = this.getArmed(st);
@@ -469,7 +505,7 @@ export class LedgerService {
       notes,
     }, opts.delivery);
 
-    const registry = buildRegistry(await this.store.getItems());
+    const registry = this.registryFor(await this.store.getItems());
     const item = registry.resolve(classification.value);
     if (command === "count" && st.mode?.count) {
       if (item) st.mode.count.seen.add(item.item_id);
@@ -493,12 +529,16 @@ export class LedgerService {
    * because a swallowed scan is a scan the person believes was recorded.
    */
   private async runCommand(st: Station, command: CommandVerb, code: string, delivery?: Delivery): Promise<ScanOutcome> {
-    if (command === "done" && st.mode?.count) {
-      // Ending a count writes a verdict on every item it did not find, so the
-      // person sees that verdict first (commitCount) and may keep counting.
-      // Nothing is written now; a delivered handheld CMD-DONE is still marked
-      // delivered, so it is not offered again.
-      if (delivery) await this.store.markDelivered(delivery);
+    if (command === "done" && this.getMode(st) && st.mode?.count) {
+      if (st !== this.keyboard) {
+        // A handheld has nobody looking at a summary: its CMD-DONE is the
+        // decision. The missing rows, the done row and the outbox id land in
+        // one transaction.
+        return { result: "count-summary", summary: await this.closeCount(st, delivery) };
+      }
+      // At the keyboard, ending a count writes a verdict on every item it did
+      // not find, so the person sees that verdict first (commitCount) and may
+      // keep counting. Nothing is written now.
       return { result: "count-summary", summary: await this.countSummary(st.mode) };
     }
     if (command === "done") {
@@ -543,7 +583,7 @@ export class LedgerService {
       const placedBefore = new Set((await this.getStatus()).rows
         .filter((r) => r.location.toUpperCase() === armed.location.toUpperCase()).map((r) => r.item_id));
       st.mode = {
-        command, location: armed.location, expiresAtMs: null,
+        command, location: armed.location, expiresAtMs: this.nowMs() + this.countIdleMs(),
         count: { startedUtc: start.datetime_utc, placedBefore, seen: new Set(), unknown: [] },
       };
       st.armed = null;
@@ -581,25 +621,49 @@ export class LedgerService {
     });
   }
 
-  /** The summary of the keyboard station's open count, for a "Finish count" button. Null when none is open. */
-  async pendingCount(): Promise<CountSummary | null> {
-    const mode = this.keyboard.mode;
-    return mode?.count ? this.countSummary(mode) : null;
+  /** The station a count belongs to: "" is the keyboard, anything else a handheld's reader id. */
+  private stationById(stationId: string): Station | null {
+    return stationId ? this.handhelds.get(stationId) ?? null : this.keyboard;
+  }
+
+  /** The summary of a station's open count, for a "Finish count" button. Null when none is open. */
+  async pendingCount(stationId = ""): Promise<CountSummary | null> {
+    const station = this.stationById(stationId);
+    if (!station || !this.getMode(station)) return null;
+    return station.mode?.count ? this.countSummary(station.mode) : null;
+  }
+
+  /** Every station with a count open: the keyboard's ("") and each handheld's. */
+  openCounts(): OpenCount[] {
+    const out: OpenCount[] = [];
+    for (const [station, st] of [["", this.keyboard] as const, ...this.handhelds]) {
+      if (!this.getMode(st) || !st.mode?.count) continue;
+      out.push({
+        station, place: st.mode.location, placeLabel: this.labelFor(st.mode.location),
+        seen: st.mode.count.seen.size, startedUtc: st.mode.count.startedUtc,
+      });
+    }
+    return out;
   }
 
   /**
-   * Close the keyboard station's open count: one `missing` row per item it did
-   * not find (core/cycleCount.ts), then the CMD-DONE row, in one append. The
-   * summary is recomputed here, so a scan that arrived after the preview
-   * counts.
+   * Close a station's open count: one `missing` row per item it did not find
+   * (core/cycleCount.ts), then the CMD-DONE row, in one append. The summary
+   * is recomputed here, so a scan that arrived after the preview counts.
    *
    * The count is taken off the station before the first await, so a second
    * call (a double click) finds nothing open and writes nothing; if the write
    * fails, the count is put back and can be committed again.
    */
-  async commitCount(): Promise<CountSummary> {
-    const station = this.keyboard;
-    const mode = station.mode;
+  async commitCount(stationId = ""): Promise<CountSummary> {
+    const station = this.stationById(stationId);
+    if (!station) throw new Error("no cycle count is open");
+    return this.closeCount(station);
+  }
+
+  /** The commit itself. With `delivery`, the outbox id is recorded with the rows. */
+  private async closeCount(station: Station, delivery?: Delivery): Promise<CountSummary> {
+    const mode = this.getMode(station) ? station.mode : null;
     if (!mode?.count) throw new Error("no cycle count is open");
     const session = mode.count;
     station.mode = null;
@@ -612,7 +676,7 @@ export class LedgerService {
           location_context: summary.place, command_context: "done",
           notes: `${session.seen.size} counted; ${summary.missing.length} missing`,
         },
-      ]);
+      ], delivery);
       await this.mirrorRows({ events: rows });
       station.armed = null;
       return summary;
@@ -680,6 +744,12 @@ export class LedgerService {
     );
     await this.mirrorRows({ items: [row] });
     return row;
+  }
+
+  private registryFor(items: readonly ItemRow[]): ReturnType<typeof buildRegistry> {
+    const key = `${items.length}|${items[0]?.event_id ?? ""}|${items[items.length - 1]?.event_id ?? ""}`;
+    if (this.registryCache?.key !== key) this.registryCache = { key, registry: buildRegistry(items) };
+    return this.registryCache.registry;
   }
 
   /** True where a photo can be kept with an item (the phone build). */
@@ -852,6 +922,14 @@ export class LedgerService {
       return;
     }
     if (this.isAdminUnlocked()) {
+      // Where another process holds the session too, it is kept in step:
+      // extended with this one, and if it has already ended there, this one
+      // ends now, so the person is asked for the PIN instead of meeting a
+      // refusal halfway through a change.
+      if (this.adminSessions && this.adminToken && !(await this.adminSessions.refresh(this.adminToken))) {
+        this.lockAdmin();
+        throw new AdminRefusedError("the admin session has ended; enter the PIN again", "wrong");
+      }
       this.adminUntilMs = this.nowMs() + ADMIN_SESSION_MS;     // idle, not elapsed
       return;
     }
@@ -1213,16 +1291,25 @@ export class LedgerService {
   private async takeOnce(): Promise<{ observations: number; scans: number; refused: string[] }> {
     const out = { observations: 0, scans: 0, refused: [] as string[] };
     if (!this.reader || !this.user) return out;
-    const input = await this.reader.take();
+    const batch = await this.reader.take();
+    const input = batch.inputs;
     if (!input.length) return out;
-    const done = await this.store.delivered(READER_OUTBOX_CHANNEL);
-    const fresh = input.filter((i) => i.id > done);
+    const channel = `${READER_OUTBOX_CHANNEL}:${batch.outbox}`;
+    const done = await this.store.delivered(channel);
+    // Strictly increasing ids only: an id at or below one already taken (a
+    // duplicated line in the outbox file) is skipped, never written twice.
+    let last = done;
+    const fresh = input.filter((i) => {
+      if (i.id <= last) return false;
+      last = i.id;
+      return true;
+    });
 
     // Observations in runs, each run one transaction with its last id.
     let run: { id: number; fields: EventFields }[] = [];
     const flush = async () => {
       if (!run.length) return;
-      const rows = await this.store.appendEvents(run.map((r) => r.fields), { channel: READER_OUTBOX_CHANNEL, id: run[run.length - 1].id });
+      const rows = await this.store.appendEvents(run.map((r) => r.fields), { channel, id: run[run.length - 1].id });
       await this.mirrorRows({ events: rows });
       out.observations += rows.length;
       run = [];
@@ -1230,15 +1317,18 @@ export class LedgerService {
     for (const i of fresh) {
       if (i.kind === "observation") { run.push({ id: i.id, fields: i.fields }); continue; }
       await flush();
-      const delivery = { channel: READER_OUTBOX_CHANNEL, id: i.id };
+      const delivery = { channel, id: i.id };
       try {
         await this.scan(i.value, { handheld: i.handheld, source: i.handheld.reader_id || HANDHELD_DEFAULT_SOURCE, delivery });
         out.scans++;
       } catch (e) {
         // Refused (a bad field, an empty code): nothing was written, and it
-        // must not be offered again either.
+        // must not be offered again either. Anything else (the store full or
+        // closed, a disk error) is not the scan's fault: it is thrown, nothing
+        // is acknowledged, and the same input is offered again next time.
+        if (!(e instanceof ScanRefusedError)) throw e;
         await this.store.markDelivered(delivery);
-        out.refused.push(`${i.value}: ${e instanceof Error ? e.message : String(e)}`);
+        out.refused.push(`${i.value}: ${e.message}`);
       }
     }
     await flush();

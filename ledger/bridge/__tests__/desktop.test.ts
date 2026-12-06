@@ -57,7 +57,7 @@ function fakeMain(id: string, dataDir: string, pinHash: string, folder = ""): De
     cloudDisconnect: () => ipc(cloudOff(id)),
     cloudSync: () => Promise.reject(new Error("no relay in this test")),
     rfidStatus: () => Promise.reject(new Error("no reader in this test")),
-    rfidTake: () => ipc([]),
+    rfidTake: () => ipc({ outbox: "test", inputs: [] }),
     rfidAck: () => ipc(undefined),
     rfidArchive: () => ipc(undefined),
     rfidSettings: () => ipc(defaultRfidSettings()),
@@ -66,6 +66,7 @@ function fakeMain(id: string, dataDir: string, pinHash: string, folder = ""): De
     rfidPushKey: () => Promise.reject(new Error("no reader in this test")),
     adminSession: () => Promise.reject(new Error("no sessions in this test")),
     adminSessionClose: () => ipc(undefined),
+    adminSessionTouch: () => ipc(false),
   };
 }
 

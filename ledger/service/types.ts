@@ -409,7 +409,18 @@ export interface ReaderConfigChange {
  */
 export interface AdminSessionIssuer {
   open(pin: string): Promise<string>;
+  /** Extend the session; false when it has already ended there. */
+  refresh(token: string): Promise<boolean>;
   close(): Promise<void>;
+}
+
+/** A cycle count still open on a station: "" is the keyboard, anything else a handheld's reader id. */
+export interface OpenCount {
+  station: string;
+  place: string;
+  placeLabel: string;
+  seen: number;
+  startedUtc: string;
 }
 
 /** Item photos, kept on the device that took them (store/photos.ts). */
@@ -421,8 +432,12 @@ export interface PhotoStore {
 /** The desktop main process's live reader input (desktop/src/reader/hub.ts). Absent elsewhere. */
 export interface ReaderChannel {
   status(): Promise<ReaderStatus>;
-  /** Input not yet acknowledged, oldest first. */
-  take(): Promise<ReaderInput[]>;
+  /**
+   * Input not yet acknowledged, oldest first, with the outbox's identity: a
+   * random id minted with the outbox file, so a lost or replaced file starts
+   * a new delivery channel instead of colliding with the ids already recorded.
+   */
+  take(): Promise<{ outbox: string; inputs: ReaderInput[] }>;
   /** Everything up to and including this id has been written to the ledger. */
   ack(throughId: number): Promise<void>;
   configure(change: ReaderConfigChange, pin: string): Promise<ReaderStatus>;
