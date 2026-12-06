@@ -275,7 +275,7 @@ test("security: isolated, sandboxed renderer, strict CSP, narrow preload API, no
   expect(page.origin).toBe("app://ledger");
   expect(page.node).toEqual(["undefined", "undefined", "undefined", "undefined"]);
   expect(page.api).toEqual([
-    "cloudConnect", "cloudDisconnect", "cloudStatus", "cloudSync",
+    "adminSession", "adminSessionClose", "cloudConnect", "cloudDisconnect", "cloudStatus", "cloudSync",
     "meta", "pickSyncFolder", "publishCheckpoint", "readAll", "readShared",
     "rfidAck", "rfidArchive", "rfidConfigure", "rfidPushKey", "rfidSaveSettings", "rfidSettings", "rfidStatus", "rfidTake",
     "setSyncFolder", "sync", "syncStatus", "transport", "verifyPin", "write",
