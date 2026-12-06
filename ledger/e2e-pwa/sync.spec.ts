@@ -36,7 +36,9 @@ test("two phones scan offline, reconnect, converge, and queue the conflict on bo
   await syncCloud(a);
   await syncCloud(b);
   await tab(b, "items");
-  await expect(b.getByText("NMC 21700 Cell")).toBeVisible();
+  // The item list, not the folded ledger table below it, which names it too.
+  await expect(b.getByRole("button", { name: /^ITM-.+-0001$/ })).toBeVisible();
+  await expect(b.getByText("NMC 21700 Cell").first()).toBeVisible();
 
   // Airplane mode on both. Scanning carries on from IndexedDB.
   await ctxA.setOffline(true);
