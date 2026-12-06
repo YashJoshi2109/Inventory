@@ -10,6 +10,8 @@ import { cpSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Page } from "@playwright/test";
+import { BUDGETS } from "./budgets.ts";
 
 const LEDGER = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGED = join(LEDGER, "build", "dist",
@@ -153,4 +155,27 @@ export async function startHost(existingDir?: string, setup: HostSetup = {}): Pr
 export function cleanup(host: RunningHost): void {
   // Windows releases a just-killed process's handles a beat after it exits.
   rmSync(host.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+}
+
+/**
+ * Wait for the app's own readiness marker, <html data-app-ready="ready">, set
+ * once boot has finished and the first real screen has committed.
+ *
+ * page.goto() resolves on the document's load event, while the app is still
+ * booting behind its loading screen (IndexedDB, the host probe, the CSV
+ * reconcile). Anything that inspects the page, an axe audit above all, must
+ * start from the marker, never from load, or it measures the loading screen.
+ */
+export async function appReady(page: Page): Promise<void> {
+  const html = page.locator("html[data-app-ready]");
+  try {
+    await html.waitFor({ state: "attached", timeout: BUDGETS.appReadyMs });
+  } catch {
+    throw new Error(`the app did not report ready within ${BUDGETS.appReadyMs} ms (no data-app-ready on <html>)`);
+  }
+  const state = await html.getAttribute("data-app-ready");
+  if (state !== "ready") {
+    const why = await page.getByRole("alert").first().textContent({ timeout: 1000 }).catch(() => null);
+    throw new Error(`the app failed to boot: data-app-ready="${state}"${why ? `: ${why}` : ""}`);
+  }
 }

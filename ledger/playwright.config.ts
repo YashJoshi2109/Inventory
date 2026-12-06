@@ -1,4 +1,5 @@
 import { defineConfig } from "@playwright/test";
+import { BUDGETS } from "./e2e/budgets.ts";
 
 /**
  * End-to-end tests run against the real host serving the real built bundle.
@@ -12,12 +13,13 @@ export default defineConfig({
   fullyParallel: false,          // each spec owns a host process and a data dir
   workers: 1,
   reporter: [["list"]],
-  timeout: 60_000,
+  timeout: BUDGETS.testMs,
   use: {
     trace: "retain-on-failure",
     // Bounded steps: a click, navigation or wait that stalls fails in seconds
-    // with the step's name, instead of running into the test timeout.
-    actionTimeout: 15_000,
-    navigationTimeout: 20_000,
+    // with the step's name, instead of running into the test timeout. The
+    // numbers, and how they scale on a slow runner, are in e2e/budgets.ts.
+    actionTimeout: BUDGETS.actionMs,
+    navigationTimeout: BUDGETS.navigationMs,
   },
 });

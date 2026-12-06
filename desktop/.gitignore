@@ -3,3 +3,4 @@ build/
 release/
 test-results/
 playwright-report/
+test-results-screenshots/

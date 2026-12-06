@@ -48,6 +48,8 @@ export interface Instance {
   blocked: () => Promise<string[]>;
   /** Every request the page made that was not to the app:// scheme. */
   external: string[];
+  /** The main process's stdout and stderr and the page's console, for a failure report. */
+  log: string[];
   close: () => Promise<void>;
 }
 
@@ -78,7 +80,13 @@ export async function launch(opts: LaunchOptions = {}): Promise<Instance> {
     colorScheme: opts.colorScheme ?? "light",
     timeout: 60_000,
   });
+  const log: string[] = [];
+  const stamp = () => new Date().toISOString().slice(11, 23);
+  const proc = app.process();
+  proc.stdout?.on("data", (b: Buffer) => log.push(`${stamp()} main: ${b.toString().trimEnd()}`));
+  proc.stderr?.on("data", (b: Buffer) => log.push(`${stamp()} main!: ${b.toString().trimEnd()}`));
   const page = await app.firstWindow();
+  page.on("console", (m) => log.push(`${stamp()} page ${m.type()}: ${m.text()}`));
   const external: string[] = [];
   page.on("request", (r) => {
     const u = r.url();
@@ -86,11 +94,64 @@ export async function launch(opts: LaunchOptions = {}): Promise<Instance> {
   });
   page.on("pageerror", (e) => { throw new Error(`uncaught page error: ${e.message}`); });
   await page.waitForLoadState("domcontentloaded");
-  return {
-    app, page, root, dataDir: join(root, "data"), external,
+  const instance: Instance = {
+    app, page, root, dataDir: join(root, "data"), external, log,
     blocked: () => app.evaluate(() => [...((globalThis as Record<string, unknown>).__ledgerBlockedRequests as string[])]),
     close: async () => { await app.close().catch(() => undefined); },
   };
+  await appReady(instance);
+  return instance;
+}
+
+/** `work`'s result, or `fallback` if it takes longer than `ms`. */
+async function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((resolve) => { timer = setTimeout(() => resolve(fallback), ms); });
+  try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
+}
+
+/**
+ * What the program looked like when it was not ready: the window as the main
+ * process sees it, the document as the page sees it, and the tail of both
+ * processes' output. Each probe is bounded, because an unresponsive page is
+ * one of the things being diagnosed.
+ */
+export async function describeInstance(i: Instance): Promise<string> {
+  const win = await within(i.app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    if (!w) return "no window";
+    const wc = w.webContents;
+    return JSON.stringify({
+      visible: w.isVisible(), focused: w.isFocused(), minimized: w.isMinimized(), bounds: w.getBounds(),
+      url: wc.getURL(), loading: wc.isLoading(), crashed: wc.isCrashed(), pid: wc.getOSProcessId(),
+    });
+  }).catch((e) => `main process did not answer: ${e}`), 5_000, "main process did not answer in 5 s");
+  const doc = await within(i.page.evaluate(() => JSON.stringify({
+    readyState: document.readyState,
+    visibility: document.visibilityState,
+    appReady: document.documentElement.dataset.appReady ?? null,
+    text: document.body?.innerText.slice(0, 160) ?? null,
+  })).catch((e) => `page did not answer: ${e}`), 5_000, "page did not answer in 5 s");
+  return [`window: ${win}`, `document: ${doc}`, "log (last 40 lines):", ...i.log.slice(-40)].join("\n  ");
+}
+
+/**
+ * Wait for the app's own readiness marker, <html data-app-ready="ready">, set
+ * once the ledger UI has booted (the preload bridge, IndexedDB, the CSV
+ * reconcile) and its first real screen has committed. A launch is not done
+ * until then; when it never comes, the failure says what the window and the
+ * page were doing instead of "waiting for getByLabel".
+ */
+export async function appReady(i: Instance, timeout = 60_000): Promise<void> {
+  const started = Date.now();
+  try {
+    await i.page.locator("html[data-app-ready]").waitFor({ state: "attached", timeout });
+  } catch {
+    throw new Error(`the program did not report ready within ${timeout} ms\n  ${await describeInstance(i)}`);
+  }
+  const state = await i.page.locator("html").getAttribute("data-app-ready");
+  if (state !== "ready") throw new Error(`the program failed to boot (data-app-ready="${state}")\n  ${await describeInstance(i)}`);
+  i.log.push(`ready ${Date.now() - started} ms after domcontentloaded`);
 }
 
 export function removeRoot(root: string): void {
