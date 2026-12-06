@@ -5,13 +5,13 @@ import {
   ScanLine, Share, X,
 } from "lucide-react";
 import {
-  AppShell, Badge, Card, CountBadge, MobileNav, MobileNavButton, ShellBanner, Sidebar,
+  AppShell, Badge, Button, Card, CountBadge, MobileNav, MobileNavButton, ShellBanner, Sidebar,
   SidebarBrand, SidebarButton, SkeletonApp, ThemeToggle, TopBar, TopBarIconButton, UserAvatar,
   toasterProps,
 } from "@sear/ui";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 import { bootApp, type BootedApp } from "./boot.ts";
-import { useInstall, useOnline } from "./pwa.ts";
+import { useAppUpdate, useInstall, useOnline } from "./pwa.ts";
 import { NameGate } from "./components/NameGate.tsx";
 import { ScanPanel } from "./components/ScanPanel.tsx";
 import { StatusTable } from "./components/StatusTable.tsx";
@@ -34,16 +34,20 @@ const DESKTOP_CLOUD_FOLLOW_MS = 2_000;
 
 /**
  * Top-level navigation. Six entries: within Hick's and Miller's bound of
- * seven, and the same six on every screen size. The accessible names are the
- * lowercase tab ids the e2e suite (and a screen-reader user) asks for.
+ * seven, and the same six on every screen size. `name` is the accessible name
+ * the e2e suite (and a screen-reader user) asks for: the lowercase tab id,
+ * except the log, which is "Event log" so it is never confused with the scan
+ * box's "Record scan" button. Every name contains its visible label (WCAG
+ * 2.5.3, label in name). Only one nav is ever in the accessibility tree: the
+ * sidebar is display:none below lg and the bottom bar is display:none from lg.
  */
-const NAV: { id: Tab; label: string; title: string; icon: typeof QrCode }[] = [
-  { id: "scan", label: "Scan", title: "Scan", icon: QrCode },
-  { id: "status", label: "Status", title: "Status", icon: LayoutDashboard },
-  { id: "items", label: "Items", title: "Items", icon: Package },
-  { id: "log", label: "Log", title: "Event log", icon: ClipboardList },
-  { id: "sync", label: "Sync", title: "Sync and admin", icon: RefreshCw },
-  { id: "health", label: "Health", title: "Health", icon: HeartPulse },
+const NAV: { id: Tab; name: string; label: string; title: string; icon: typeof QrCode }[] = [
+  { id: "scan", name: "scan", label: "Scan", title: "Scan", icon: QrCode },
+  { id: "status", name: "status", label: "Status", title: "Status", icon: LayoutDashboard },
+  { id: "items", name: "items", label: "Items", title: "Items", icon: Package },
+  { id: "log", name: "Event log", label: "Log", title: "Event log", icon: ClipboardList },
+  { id: "sync", name: "sync", label: "Sync", title: "Sync and admin", icon: RefreshCw },
+  { id: "health", name: "health", label: "Health", title: "Health", icon: HeartPulse },
 ];
 
 /** Bottom-nav order on phones: Scan sits raised in the middle, under the thumb. */
@@ -57,6 +61,7 @@ export function App() {
   const [theme, setTheme] = useState<Theme>(readTheme);
   const online = useOnline();
   const install = useInstall();
+  const update = useAppUpdate();
   const [installHidden, setInstallHidden] = useState(false);
 
   useEffect(() => { applyTheme(theme); }, [theme]);
@@ -177,9 +182,12 @@ export function App() {
     online,
   });
 
+  const updateBanner = update.available ? <UpdateBanner onReload={update.apply} /> : null;
+
   if (!user) {
     return (
       <NameGate
+        notice={updateBanner}
         story={story}
         theme={theme}
         onToggleTheme={toggleTheme}
@@ -232,7 +240,7 @@ export function App() {
               <SidebarButton
                 icon={n.icon}
                 label={n.label}
-                aria-label={n.id}
+                aria-label={n.name}
                 active={tab === n.id}
                 onClick={() => setTab(n.id)}
               />
@@ -263,8 +271,9 @@ export function App() {
           </div>
         </TopBar>
       }
-      banner={
-        booted.hostMeta?.demoMode ? (
+      banner={<>
+        {updateBanner}
+        {booted.hostMeta?.demoMode ? (
           <ShellBanner tone="warning" icon={<FlaskConical size={13} aria-hidden="true" />}>
             DEMO MODE — everything you do here is written to <code>data-demo/</code>. The real
             ledgers are untouched. Close and reopen without <code>--demo</code> for the real thing.
@@ -275,8 +284,8 @@ export function App() {
             onInstall={() => void install.prompt()}
             onDismiss={() => setInstallHidden(true)}
           />
-        ) : null
-      }
+        ) : null}
+      </>}
       mobileNav={
         <MobileNav>
           {MOBILE_ORDER.map((id) => {
@@ -286,7 +295,7 @@ export function App() {
                 key={id}
                 icon={n.icon}
                 label={n.label}
-                aria-label={n.id}
+                aria-label={n.name}
                 active={tab === id}
                 primary={id === "scan"}
                 onClick={() => setTab(id)}
@@ -330,6 +339,23 @@ export function App() {
         />
       )}
     </AppShell>
+  );
+}
+
+/**
+ * A new version of the phone build is installed and waiting (pwa/sw.js). It is
+ * never applied by itself: reloading under a scan in progress would cut it
+ * off, so the person chooses the moment.
+ */
+function UpdateBanner({ onReload }: { onReload: () => void }) {
+  return (
+    <ShellBanner icon={<RefreshCw size={13} aria-hidden="true" />} action={
+      <Button size="touch" onClick={onReload} data-testid="update-reload" className="shrink-0">
+        Reload
+      </Button>
+    }>
+      <span data-testid="update-available">New version available.</span>
+    </ShellBanner>
   );
 }
 

@@ -49,6 +49,28 @@ The service worker precaches every file of the build under a version hashed from
 bytes, serves the shell cache-first, and never touches anything else -- the relay is always
 the network, so "last synced" can only mean the relay answered.
 
+### Updates and the first offline launch
+
+The asset names are fixed (`assets/app.js`), so the cache is keyed by that version: any
+changed byte in any file is a new cache, and activation deletes every older one.
+
+- **First visit.** `index.html` starts the worker's registration before the bundle has even
+  downloaded; the worker precaches, activates at once and claims the page. In the e2e run the
+  page is controlled about 60 ms after the first navigation, and the offline launch that
+  follows renders in well under 2 s (`install.spec.ts`). A launch the cache cannot answer
+  waits at most 4 s on the network before falling back, so a dead or captive network never
+  holds it.
+- **A new deploy.** The new worker precaches beside the running one and then waits. The app
+  checks for one at launch, when it comes back to the foreground and when the network
+  returns (at most once a minute), and when one is waiting it shows **New version available**
+  with a **Reload** button. Nothing reloads by itself, so a scan in progress is never cut
+  off. Reload posts `SKIP_WAITING`; the page reloads once the new worker controls it
+  (`update.spec.ts`: build A open, build B deployed over it, banner, Reload, build B, one
+  cache left).
+- **The first update after this change.** A phone still on a worker from before the banner
+  existed is running pages that cannot show it, so the new worker takes over at once, as
+  that generation did, rather than waiting behind them. From then on, updates wait for Reload.
+
 ## The relay (backend `/api/v1/ledger`)
 
 The relay is a mirror of rows. It computes no status; every device computes status from rows

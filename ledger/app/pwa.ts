@@ -28,7 +28,15 @@ if (__LEDGER_PWA__ && typeof window !== "undefined") {
   window.addEventListener("appinstalled", () => { deferred = null; notify(); });
 }
 
-/** Register the service worker that precaches the app shell. */
+/**
+ * Register the service worker that precaches the app shell, and watch it for
+ * new versions.
+ *
+ * index.html already started the registration before this bundle was parsed
+ * (vite.config.ts, phoneApp), so the shell is cached and the page controlled
+ * as early as possible after a first visit; this call returns that same
+ * registration and adds the update watch.
+ */
 export async function registerOfflineShell(): Promise<"registered" | "unsupported" | "failed"> {
   if (!__LEDGER_PWA__) return "unsupported";
   // Only on the web. The desktop program serves the app over its own app://
@@ -37,11 +45,105 @@ export async function registerOfflineShell(): Promise<"registered" | "unsupporte
   if ((window as Window & { ledgerDesktop?: unknown }).ledgerDesktop) return "unsupported";
   if (!("serviceWorker" in navigator)) return "unsupported";
   try {
-    await navigator.serviceWorker.register("./sw.js", { scope: "./" });
+    const reg = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
+    watchForUpdates(reg);
     return "registered";
   } catch {
     return "failed";
   }
+}
+
+// -- new versions ------------------------------------------------------------
+//
+// A new build installs beside the running one and waits (pwa/sw.js). Here the
+// page notices the waiting worker and offers "New version available -- Reload".
+// Nothing reloads by itself: a scan in progress is never cut off. The tap
+// posts SKIP_WAITING, the worker activates, and the page reloads once the new
+// worker controls it.
+
+let registration: ServiceWorkerRegistration | null = null;
+let updateReady = false;
+let applying = false;
+const updateListeners = new Set<() => void>();
+const notifyUpdate = () => updateListeners.forEach((l) => l());
+
+/** Look for a new sw.js now and then, never more often than this. */
+const UPDATE_CHECK_MIN_MS = 60_000;
+let lastCheck = 0;
+
+function markReady() {
+  if (updateReady) return;
+  updateReady = true;
+  notifyUpdate();
+}
+
+function trackInstalling(worker: ServiceWorker | null) {
+  if (!worker) return;
+  const check = () => {
+    // "installed" with a page already controlled means it is waiting for us.
+    if (worker.state === "installed" && navigator.serviceWorker.controller) markReady();
+  };
+  worker.addEventListener("statechange", check);
+  check();
+}
+
+function checkForUpdate(force = false) {
+  const reg = registration;
+  if (!reg || !navigator.onLine) return;
+  const now = Date.now();
+  if (!force && now - lastCheck < UPDATE_CHECK_MIN_MS) return;
+  lastCheck = now;
+  reg.update().catch(() => undefined);      // offline or a flaky network: try again later
+}
+
+function watchForUpdates(reg: ServiceWorkerRegistration) {
+  if (registration) return;
+  registration = reg;
+  if (reg.waiting && navigator.serviceWorker.controller) markReady();
+  trackInstalling(reg.installing);
+  reg.addEventListener("updatefound", () => trackInstalling(reg.installing));
+  let hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // Our own Reload tap: load the new shell.
+    if (applying) { location.reload(); return; }
+    // A first install claiming this page: nothing changed under it, no reload.
+    if (!hadController) { hadController = true; return; }
+    // Another tab of the app applied the update. This page still runs the old
+    // code, so offer the reload rather than doing it under the person.
+    markReady();
+  });
+  // On launch, and whenever the app comes back to the foreground: an
+  // installed phone app may stay open for days.
+  checkForUpdate(true);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkForUpdate();
+  });
+  window.addEventListener("online", () => checkForUpdate());
+}
+
+/** Activate the waiting version and reload into it. */
+export function applyUpdate(): void {
+  const reg = registration;
+  if (!reg) return;
+  applying = true;
+  if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
+  else location.reload();                  // already active (another tab took it): just reload
+}
+
+export interface AppUpdate {
+  /** A new version is installed and waiting for the person to reload. */
+  available: boolean;
+  apply: () => void;
+}
+
+export function useAppUpdate(): AppUpdate {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const l = () => setTick((t) => t + 1);
+    updateListeners.add(l);
+    return () => { updateListeners.delete(l); };
+  }, []);
+  return { available: __LEDGER_PWA__ && updateReady, apply: applyUpdate };
 }
 
 export type Persistence = "persisted" | "best-effort" | "unsupported";

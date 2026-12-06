@@ -12,36 +12,75 @@
  * untouched, so a sync is never answered from a cache and "last synced" can
  * only mean the relay actually answered.
  *
- * Updating: a new build has a new VERSION, so the browser installs the new
- * worker beside the old one; it takes over at once (skipWaiting + claim) and
- * the next launch loads the new shell. The launch that found the update still
- * ran the old one, which is the usual cost of cache-first.
+ * Updating. The asset names are fixed (assets/app.js), so the cache is keyed
+ * by VERSION, which is a hash of every precached file's bytes: any change to
+ * any file is a new cache, and an unchanged build is the same one.
+ *
+ *   - First install (nothing controls the page yet): activate at once and
+ *     claim the open page, so the very next launch is served from the cache
+ *     even with no network.
+ *   - An update (an older worker is active): precache beside it, then WAIT.
+ *     The page sees the waiting worker, shows "New version available", and
+ *     only when the person taps Reload does it post SKIP_WAITING; the page
+ *     reloads on controllerchange. So a new version never swaps the code
+ *     under a scan in progress, and never silently loses the race against
+ *     the next reload either.
+ *   - Activate deletes every older shell cache, including the pre-banner
+ *     generation's "ledger-shell-*" ones.
+ *
+ * One transition case: a worker from before the update banner existed is
+ * paired with pages that cannot show it. If the active worker is one of
+ * those (no "ledger-app-*" cache exists yet), the new worker takes over at
+ * once as that generation did, rather than waiting behind pages that will
+ * never ask it to.
  */
 const VERSION = "__VERSION__";
-const CACHE = `ledger-shell-${VERSION}`;
+const PREFIX = "ledger-app-";
+const LEGACY_PREFIX = "ledger-shell-";
+const CACHE = `${PREFIX}${VERSION}`;
 const PRECACHE = __PRECACHE__;
 
 const scope = new URL(self.registration.scope);
 const shellUrls = new Set(PRECACHE.map((p) => new URL(p, scope).href));
 const indexUrl = new URL("./index.html", scope).href;
 
+/** How long a navigation the cache cannot answer may wait on the network. */
+const NAVIGATION_NETWORK_MS = 4000;
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE)
-      .then((cache) => cache.addAll(PRECACHE.map((p) => new Request(new URL(p, scope), { cache: "reload" }))))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await cache.addAll(PRECACHE.map((p) => new Request(new URL(p, scope), { cache: "reload" })));
+    const keys = await caches.keys();
+    const updateAware = keys.some((k) => k.startsWith(PREFIX) && k !== CACHE);
+    if (!self.registration.active || !updateAware) await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys
-        .filter((k) => k.startsWith("ledger-shell-") && k !== CACHE)
-        .map((k) => caches.delete(k))))
-      .then(() => self.clients.claim()),
-  );
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys
+      .filter((k) => (k.startsWith(PREFIX) || k.startsWith(LEGACY_PREFIX)) && k !== CACHE)
+      .map((k) => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") self.skipWaiting();
+});
+
+/** The network, but never longer than `ms`: a dead or captive network must not hold a launch. */
+function networkWithin(req, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("network timeout")), ms);
+    fetch(req).then(
+      (res) => { clearTimeout(timer); resolve(res); },
+      (err) => { clearTimeout(timer); reject(err); },
+    );
+  });
+}
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
@@ -49,15 +88,29 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== scope.origin) return;
 
-  // Opening the app (any path inside the scope): the cached shell.
+  // Opening the app (any path inside the scope): the cached shell. Looked up
+  // in this version's cache only, so a launch never mixes an old index.html
+  // with new assets.
   if (req.mode === "navigate" && url.href.startsWith(scope.href)) {
-    event.respondWith(
-      caches.match(indexUrl).then((hit) => hit || fetch(req)),
-    );
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE);
+      const hit = await cache.match(indexUrl);
+      if (hit) return hit;
+      try {
+        return await networkWithin(req, NAVIGATION_NETWORK_MS);
+      } catch {
+        const any = await caches.match(indexUrl);
+        return any || Response.error();
+      }
+    })());
     return;
   }
 
   const href = url.origin + url.pathname;
   if (!shellUrls.has(href)) return;                 // not ours: straight to the network
-  event.respondWith(caches.match(href).then((hit) => hit || fetch(req)));
+  event.respondWith(
+    caches.open(CACHE)
+      .then((cache) => cache.match(href))
+      .then((hit) => hit || fetch(req)),
+  );
 });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { ArrowRight, ScanLine } from "lucide-react";
 import { Button, Card, Input, ThemeToggle } from "@sear/ui";
 import type { RuntimeStory } from "../runtimeStory.ts";
@@ -14,11 +14,17 @@ import type { RuntimeStory } from "../runtimeStory.ts";
  * mesh, the brand mark on top, the theme toggle in the corner.
  */
 export function NameGate({
-  onPick, theme, onToggleTheme, story,
-}: { onPick: (name: string) => void; theme: "light" | "dark"; onToggleTheme: () => void; story: RuntimeStory }) {
+  onPick, theme, onToggleTheme, story, notice,
+}: {
+  onPick: (name: string) => void; theme: "light" | "dark"; onToggleTheme: () => void; story: RuntimeStory;
+  /** A strip above the card, e.g. a new version waiting to be loaded. */
+  notice?: ReactNode;
+}) {
   const [name, setName] = useState("");
   return (
-    <main className="min-h-dvh flex items-center justify-center px-4 py-10 relative">
+    <div className="min-h-dvh flex flex-col">
+    {notice}
+    <main className="flex-1 flex items-center justify-center px-4 py-10 relative">
       <div className="absolute top-4 right-4">
         <ThemeToggle theme={theme} onToggle={onToggleTheme} className="touch-target" />
       </div>
@@ -72,5 +78,6 @@ export function NameGate({
         </p>
       </Card>
     </main>
+    </div>
   );
 }
