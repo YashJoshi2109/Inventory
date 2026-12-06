@@ -13,6 +13,7 @@ const Inventory     = lazy(() => import("@/pages/Inventory").then((m) => ({ defa
 const ItemDetail    = lazy(() => import("@/pages/ItemDetail").then((m) => ({ default: m.ItemDetail })));
 const Scan          = lazy(() => import("@/pages/Scan").then((m) => ({ default: m.Scan })));
 const Transactions  = lazy(() => import("@/pages/Transactions").then((m) => ({ default: m.Transactions })));
+const LedgerActivity = lazy(() => import("@/pages/LedgerActivity").then((m) => ({ default: m.LedgerActivity })));
 const Locations     = lazy(() => import("@/pages/Locations").then((m) => ({ default: m.Locations })));
 const Import        = lazy(() => import("@/pages/Import").then((m) => ({ default: m.Import })));
 const Alerts        = lazy(() => import("@/pages/Alerts").then((m) => ({ default: m.Alerts })));
@@ -152,6 +153,7 @@ export default function App() {
                 <Route path="inventory/:id" element={<Suspense fallback={<PageSpinner />}><ItemDetail /></Suspense>} />
                 <Route path="scan" element={<Suspense fallback={<PageSpinner />}><Scan /></Suspense>} />
                 <Route path="transactions" element={<Suspense fallback={<PageSpinner />}><Transactions /></Suspense>} />
+                <Route path="ledger-activity" element={<Suspense fallback={<PageSpinner />}><LedgerActivity /></Suspense>} />
                 <Route path="locations" element={<Suspense fallback={<PageSpinner />}><Locations /></Suspense>} />
                 <Route path="import" element={<Suspense fallback={<PageSpinner />}><Import /></Suspense>} />
                 <Route path="alerts" element={<Suspense fallback={<PageSpinner />}><Alerts /></Suspense>} />
