@@ -12,3 +12,6 @@ export * from "./status.ts";
 export * from "./compat.ts";
 export * from "./pin.ts";
 export * from "./sync.ts";
+export * from "./code128.ts";
+export * from "./qr.ts";
+export * from "./codes.ts";
