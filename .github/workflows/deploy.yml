@@ -114,6 +114,12 @@ jobs:
           docker push "$IMAGE:${{ github.sha }}"
           docker push "$IMAGE:latest"
 
+      # The container runs the migrations, then the app, and the app starts
+      # only if the migrations succeeded (&&, not ;). A failed migration makes
+      # the container exit before it listens on 8000, so the new revision never
+      # passes Cloud Run's default TCP startup probe, `gcloud run deploy` fails,
+      # and traffic stays on the revision that is already serving. With ; the
+      # new code would start on the old schema and take the traffic.
       - name: Deploy to Cloud Run
         run: |
           gcloud run deploy "$CLOUDRUN_SERVICE" \
@@ -130,7 +136,7 @@ jobs:
             --timeout=300 \
             --concurrency=80 \
             --command="sh" \
-            --args="-c,alembic upgrade head; uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1" \
+            --args="-c,alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1" \
             --set-env-vars="\
           DATABASE_SSL=true,\
           GCS_BUCKET_NAME=sierlab-inv-uploads,\

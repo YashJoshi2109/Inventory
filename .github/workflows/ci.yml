@@ -19,19 +19,6 @@ jobs:
       run:
         working-directory: backend
 
-    # A throwaway PostgreSQL for the ledger relay tests (append-only, own rows
-    # only, dedupe, cursor paging, migration 013 down and up again).
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: ledger_relay_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s
-          --health-timeout 5s --health-retries 10
-
     steps:
       - uses: actions/checkout@v4
 
@@ -66,29 +53,97 @@ jobs:
           DATABASE_SSL: "false"
           ENVIRONMENT: development
 
-      - name: Tests (ledger relay against PostgreSQL)
-        run: python -m pytest -q
+  # ── Migrations + Python tests, against a real Postgres ───────────────────────
+  #
+  # The backend job above lints and imports; it runs no tests. Two test files
+  # existed in backend/tests/ and nothing ran them, so nothing in this
+  # repository's Python had ever been checked before it landed.
+  #
+  # A service container rather than SQLite, because migration 013's envelope
+  # is minted by a plpgsql trigger and the append-only guard is a Postgres
+  # RAISE. Neither exists on SQLite, so a SQLite run would skip exactly the
+  # behaviour under test and report green.
+  migrations:
+    name: Migrations + tests (Postgres)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    services:
+      postgres:
+        image: postgres:16
         env:
-          SECRET_KEY: ci-test-secret-key-32-chars-long!!
-          POSTGRES_HOST: localhost
-          POSTGRES_PORT: "5432"
-          POSTGRES_DB: ledger_relay_test
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          DATABASE_SSL: "false"
-          ENVIRONMENT: development
-          LEDGER_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ledger_relay_test
-          # A missing database fails the job instead of skipping the tests.
-          LEDGER_RELAY_REQUIRE_DB: "1"
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
-      - name: Migration 013 applies on top of 012 (offline SQL)
-        run: alembic upgrade 012_backfill_item_barcodes:013_ledger_relay --sql
+    env:
+      SECRET_KEY: ci-test-secret-key-32-chars-long!!
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      DATABASE_SSL: "false"
+      ENVIRONMENT: development
+      # What makes the trigger tests RUN rather than skip. Without it they
+      # skip with a reason, which reads as passing.
+      DATABASE_URL_SYNC: postgresql+psycopg2://postgres:postgres@localhost:5432/postgres
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install pytest psycopg2-binary
+
+      - name: Run every migration from an empty database
+        run: alembic upgrade head
+
+      - name: Migrations are reversible, and re-applying is safe
+        run: |
+          # A downgrade nobody runs is a downgrade that does not work, and
+          # the one time it is needed is the worst time to find out.
+          alembic downgrade 012_backfill_item_barcodes
+          alembic upgrade head
+
+      - name: The envelope tests must RUN, not skip
+        run: |
+          # A skipped test reports nothing while looking like it reports
+          # something. Fail loudly if the Postgres half did not execute.
+          python -m pytest tests/test_ledger_envelope.py -q --no-header \
+            | tee /tmp/result.txt
+          if grep -qi "skipped" /tmp/result.txt; then
+            echo "::error::Postgres-backed envelope tests SKIPPED - DATABASE_URL_SYNC did not reach them"
+            exit 1
+          fi
+
+      # The ledger cloud relay tests create, truncate and drop their own
+      # tables (users included), so they get a database of their own rather
+      # than the one the migrations above were replayed into.
+      - name: Create a throwaway database for the relay tests
+        run: |
+          PGPASSWORD=postgres psql -h localhost -U postgres -c "CREATE DATABASE ledger_relay_test"
+
+      - name: Run the rest of the Python tests
+        run: python -m pytest tests/ -q
         env:
-          SECRET_KEY: ci-test-secret-key-32-chars-long!!
-          POSTGRES_HOST: localhost
-          POSTGRES_PASSWORD: postgres
-          DATABASE_SSL: "false"
-          ENVIRONMENT: development
+          LEDGER_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ledger_relay_test
+          # A missing database fails the job instead of skipping the relay tests.
+          LEDGER_RELAY_REQUIRE_DB: "1"
 
   # ── Ledger phone app: the PWA build, synced through a real backend ───────────
   ledger-pwa:
@@ -257,12 +312,18 @@ jobs:
   all-checks:
     name: All checks passed
     runs-on: ubuntu-latest
-    needs: [backend, frontend, ledger, ledger-pwa]
+    needs: [backend, migrations, frontend, ledger, ledger-pwa]
     if: always()
     steps:
       - name: Check results
         run: |
-          if [[ "${{ needs.backend.result }}" == "failure" || "${{ needs.frontend.result }}" == "failure" || "${{ needs.ledger.result }}" == "failure" || "${{ needs.ledger-pwa.result }}" == "failure" ]]; then
+          # Every job is named deliberately: a gate that does not name a job
+          # cannot go red for that job.
+          if [[ "${{ needs.backend.result }}"    == "failure" || \
+                "${{ needs.migrations.result }}" == "failure" || \
+                "${{ needs.frontend.result }}"   == "failure" || \
+                "${{ needs.ledger.result }}"     == "failure" || \
+                "${{ needs.ledger-pwa.result }}" == "failure" ]]; then
             echo "One or more CI jobs failed"
             exit 1
           fi

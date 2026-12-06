@@ -1,9 +1,8 @@
 """Prepare a THROWAWAY database for the ledger phone e2e run (ledger/e2e-pwa).
 
-Creates the schema from the models (a fresh database cannot run the alembic
-chain from 001: an older revision drops a constraint by a name that only
-existed on the original database), empties the relay tables, and creates one
-user who can sign in. Refuses to run with ENVIRONMENT=production, or against a
+Brings the schema to head with the real migration chain (it replays from an
+empty database), empties the relay tables, and creates one user who can sign
+in. Refuses to run with ENVIRONMENT=production, or against a
 database whose name does not say "e2e" or "test", because it empties the
 relay tables.
 
@@ -12,15 +11,18 @@ relay tables.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.database import Base
 from app.core.security import hash_password
-import app.models  # noqa: F401  (registers every table)
 from app.models.user import Role, User, UserRole
+
+BACKEND = Path(__file__).resolve().parents[1]
 
 
 def main(username: str, password: str) -> None:
@@ -28,8 +30,13 @@ def main(username: str, password: str) -> None:
         raise SystemExit("refusing: ENVIRONMENT=production")
     if "e2e" not in settings.POSTGRES_DB and "test" not in settings.POSTGRES_DB:
         raise SystemExit(f"refusing: database {settings.POSTGRES_DB!r} is not named as a test database")
+    # The real chain rather than create_all: migrations 013 and 014 install
+    # the triggers that mint every event's and item's ledger identity, and a
+    # schema built from the models alone would lack them.
+    cfg = Config(str(BACKEND / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND / "migrations"))
+    command.upgrade(cfg, "head")
     engine = create_engine(settings.DATABASE_URL_SYNC)
-    Base.metadata.create_all(engine)
     with engine.begin() as conn:
         conn.execute(text("TRUNCATE ledger_rows, ledger_devices RESTART IDENTITY CASCADE"))
     with Session(engine) as s:

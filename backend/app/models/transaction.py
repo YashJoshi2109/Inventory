@@ -13,7 +13,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
-    Boolean, DateTime, ForeignKey, Integer, Numeric,
+    BigInteger, Boolean, DateTime, FetchedValue, ForeignKey, Integer, Numeric,
     String, Text, func, Index,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -42,17 +42,46 @@ class InventoryEvent(Base):
 
     Design principles:
     - Never update or delete rows; adjustments create new ADJUSTMENT events.
+      **Enforced** since migration 013 by a BEFORE UPDATE OR DELETE trigger
+      that raises. It was a docstring for the table's whole life before that,
+      and a rule with nothing behind it is a rule that has already been broken
+      somewhere nobody looked.
     - Double-entry: TRANSFER debits from_location and credits to_location.
     - quantity_delta is always positive; direction is encoded in event_kind.
+    - Every row carries a device_id/seq/event_id envelope so that two installs'
+      histories can be merged. See app/core/ledger_envelope.py.
     """
 
     __tablename__ = "inventory_events"
     __table_args__ = (
         Index("ix_inventory_events_item_time", "item_id", "occurred_at"),
         Index("ix_inventory_events_location_time", "to_location_id", "occurred_at"),
+        Index("ix_inventory_events_merge_order", "occurred_at", "device_id", "seq"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    # ── Ledger envelope ──────────────────────────────────────────────────────
+    # `id` is unique in THIS database and nowhere else, so two installs both
+    # hold rows 1, 2, 3 and their histories cannot be unioned. These three
+    # fields are the platform-wide identity that makes a merge possible, and
+    # they are shared with the RFID and Energy streams. See
+    # app/core/ledger_envelope.py.
+    #
+    # All three are filled by a BEFORE INSERT trigger (migration 013), not
+    # here: InventoryEvent is constructed in six places and a seventh will be
+    # added, so a rule the caller has to remember is a rule that gets missed
+    # exactly once. FetchedValue() tells SQLAlchemy the database fills them,
+    # so it reads them back with RETURNING instead of leaving them unloaded -
+    # which under an async session raises on first access rather than
+    # lazily loading.
+    device_id: Mapped[str] = mapped_column(String(32), nullable=False,
+                                           server_default=FetchedValue())
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False,
+                                     server_default=FetchedValue())
+    event_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True,
+                                          server_default=FetchedValue())
+
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )

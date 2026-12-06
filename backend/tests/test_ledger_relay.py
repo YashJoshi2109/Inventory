@@ -10,7 +10,7 @@ What is proven: rows are append-only (no update, no delete, a changed resend
 is a collision and the stored row is untouched), a device can push only its own
 rows, resends dedupe by event_id, cursor paging returns every row exactly once
 in order, device tokens are stored hashed and can be rotated and revoked, the
-body-size and rate limits answer 413 and 429, and migration 013 is reversible.
+body-size and rate limits answer 413 and 429, and migration 015 is reversible.
 """
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ from app.models import Role, User, UserRole  # noqa: E402
 
 SYNC_URL = DB_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 ASYNC_URL = DB_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
-MIGRATION = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "013_ledger_relay.py"
+MIGRATION = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "015_ledger_relay.py"
 
 ITEM_COLS = ["event_id", "item_id", "action", "description", "category",
              "gtin", "serial_number", "epc", "user", "datetime_utc"]
@@ -56,7 +56,7 @@ EVENT_COLS = ["event_id", "device_id", "seq", "user", "datetime_utc", "event_typ
 
 
 def _migration():
-    spec = importlib.util.spec_from_file_location("migration_013", MIGRATION)
+    spec = importlib.util.spec_from_file_location("migration_015", MIGRATION)
     mod = importlib.util.module_from_spec(spec)
     assert spec.loader
     spec.loader.exec_module(mod)
@@ -427,9 +427,10 @@ async def test_push_rate_limit_is_429(client, sync_engine, monkeypatch):
 
 # -- migration ------------------------------------------------------------------------
 
-def test_migration_013_is_additive_and_reversible(sync_engine):
+def test_migration_015_is_additive_and_reversible(sync_engine):
     mod = _migration()
-    assert mod.down_revision == "012_backfill_item_barcodes"
+    assert mod.revision == "015_ledger_relay"
+    assert mod.down_revision == "014_item_ledger_id"
     before = set(inspect(sync_engine).get_table_names())
     assert {"ledger_rows", "ledger_devices"} <= before
     _run(sync_engine, "downgrade")

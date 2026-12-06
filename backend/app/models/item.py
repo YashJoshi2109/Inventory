@@ -3,7 +3,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
-    Boolean, DateTime, ForeignKey, Integer, LargeBinary, Numeric,
+    Boolean, DateTime, FetchedValue, ForeignKey, Integer, LargeBinary, Numeric,
     String, Text, UniqueConstraint, func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -41,6 +41,12 @@ class Item(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     sku: Mapped[str] = mapped_column(String(50), unique=True, nullable=False, index=True)
+    # This item's name in the lab's master ledger (sear-labs/raid-ledger-baseline):
+    # ITM-<install>-<n>. Minted by the database on insert and refused if
+    # changed (migration 014). Deliberately not `sku`, which is business data
+    # and gets edited; see the migration for why that would break the link.
+    ledger_item_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True,
+                                                server_default=FetchedValue())
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"))
