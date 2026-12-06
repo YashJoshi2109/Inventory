@@ -214,9 +214,18 @@ async def update_item(item_id: int, body: ItemUpdate, session: DbSession, curren
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
 
-    for field, value in body.model_dump(exclude_unset=True).items():
+    changes = body.model_dump(exclude_unset=True)
+    for field, value in changes.items():
         setattr(item, field, value)
     await session.flush()
+    # The flush expires updated_at (its onupdate is the server's now()), and a
+    # changed category_id leaves the loaded category stale. Reload both here:
+    # _to_item_read builds the response from item.__dict__, and a lazy load at
+    # that point is not possible under asyncio.
+    refresh = ["updated_at"]
+    if "category_id" in changes:
+        refresh.append("category")
+    await session.refresh(item, attribute_names=refresh)
 
     await event_bus.publish(DomainEvent(
         event_type=EventType.ITEM_UPDATED,
