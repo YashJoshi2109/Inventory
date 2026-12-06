@@ -135,11 +135,6 @@ class Settings(BaseSettings):
     # already carries it in its event_id. It is read from the database, not
     # configured, so the two can never disagree.
     LEDGER_CLOUD_LABEL: str = "Cloud app (Postgres)"
-    # JSON object, Postgres location code -> ledger location code, for a
-    # location that is physically a place with a printed LOC- label, e.g.
-    # {"A1": "LOC-BACK-A1"}. Unlisted locations publish as LOC-<code>. Decide
-    # this before the first production backfill: published rows are permanent.
-    LEDGER_LOCATION_CODES: str = ""
     # Deliver pending outbox rows to the relay before answering a pull, so a
     # phone always sees the cloud's latest writes even when no background
     # worker runs (Cloud Run throttles CPU between requests).

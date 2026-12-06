@@ -60,7 +60,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.item import Category, Item, ItemBarcode
-from app.models.ledger import LedgerDevice, LedgerOutbox, LedgerRow
+from app.models.ledger import LedgerDevice, LedgerLocationMap, LedgerOutbox, LedgerRow
 from app.models.location import Area, Location, LocationBarcode
 from app.models.transaction import InventoryEvent
 from app.models.user import User
@@ -119,20 +119,31 @@ class Identifiers:
     epc: str = ""
     # Barcodes the item carries that no item-master column can hold.
     unrepresented: list[str] = field(default_factory=list)
+    # EPCs the cloud app itself encoded, kept out of the epc column.
+    withheld_epcs: list[str] = field(default_factory=list)
 
 
-def item_identifiers(barcodes: Iterable[tuple[str, bool]]) -> Identifiers:
+def item_identifiers(barcodes: Iterable[tuple[str, bool] | tuple[str, bool, bool]]) -> Identifiers:
     """Sort an item's barcodes into the item master's three identifier columns.
 
-    ``barcodes`` is (value, is_primary), in a stable order. Primary first. A
-    valid GTIN goes to ``gtin`` (as GTIN-14), a 24-hex EPC to ``epc``, and the
-    first anything-else to ``serial_number``, which is how the ledger finds an
-    item by a label that is neither (core/registry.ts indexes the serial). A
-    second value of a kind already filled has no column and is reported.
+    ``barcodes`` is (value, is_primary[, cloud_encoded]), in a stable order.
+    Primary first. A valid GTIN goes to ``gtin`` (as GTIN-14), a 24-hex EPC to
+    ``epc``, and the first anything-else to ``serial_number``, which is how the
+    ledger finds an item by a label that is neither (core/registry.ts indexes
+    the serial). A second value of a kind already filled has no column and is
+    reported.
+
+    An EPC the cloud app encoded itself is not put in ``epc``: its SGTIN-96
+    encoder writes a 30-bit company prefix under partition 5, so a standard
+    decoder (ledger/core/epc.ts) reads a different GTIN from it, and the
+    ledger would join a reader's observation to the wrong product. It is
+    treated as an ordinary label value instead, which still matches a reader
+    reporting those exact bits, and is counted in ``withheld_epcs``.
     """
     out = Identifiers()
     ordered = sorted(barcodes, key=lambda b: (not b[1],))
-    for raw, _primary in ordered:
+    for entry in ordered:
+        raw, cloud_encoded = entry[0], (entry[2] if len(entry) > 2 else False)
         value = (raw or "").strip()
         if not value:
             continue
@@ -141,9 +152,14 @@ def item_identifiers(barcodes: Iterable[tuple[str, bool]]) -> Identifiers:
             if not out.gtin:
                 out.gtin = g
                 continue
-        elif is_epc(value):
+        elif is_epc(value) and not cloud_encoded:
             if not out.epc:
                 out.epc = value.upper()
+                continue
+        elif cloud_encoded:
+            out.withheld_epcs.append(value.upper())
+            if not out.serial_number:
+                out.serial_number = value.upper()
                 continue
         elif not out.serial_number:
             out.serial_number = value
@@ -152,33 +168,25 @@ def item_identifiers(barcodes: Iterable[tuple[str, bool]]) -> Identifiers:
     return out
 
 
-def parse_location_overrides(raw: str) -> dict[str, str]:
-    """LEDGER_LOCATION_CODES: a JSON object, Postgres code -> ledger code."""
-    if not (raw or "").strip():
-        return {}
-    data = json.loads(raw)
-    if not isinstance(data, dict):
-        raise ValueError("LEDGER_LOCATION_CODES must be a JSON object")
-    out: dict[str, str] = {}
-    for k, v in data.items():
-        code = str(v).strip().upper()
-        if not code.startswith("LOC-"):
-            raise ValueError(f"LEDGER_LOCATION_CODES[{k!r}] = {v!r} is not a LOC- code")
-        out[str(k).strip().upper()] = code
-    return out
+LEDGER_CODE_RE = re.compile(r"^LOC-[A-Z0-9-]+$")
 
 
-def ledger_location_code(code: str, overrides: dict[str, str] | None = None) -> str:
-    """The scannable ledger code for a Postgres location code.
+def is_cloud_encoded_epc(value: str, item_id: int) -> bool:
+    """An EPC the cloud app generated for this item (barcode_service), not one read off a tag."""
+    from app.services.barcode_service import decode_sgtin96_epc, generate_epc_serial
+    v = (value or "").strip().upper()
+    return decode_sgtin96_epc(v) is not None or v == generate_epc_serial(item_id).upper()
+
+
+def ledger_location_code(code: str) -> str:
+    """The scannable ledger code for a Postgres location code, when the lab has not mapped it.
 
     ``A1`` -> ``LOC-A1``; ``LOC:A1`` (the cloud app's printed QR) ->
-    ``LOC-A1``; an explicit override wins. Anything outside [A-Z0-9-] becomes
-    a hyphen, because the ledger's location codes are printed on Code 128
-    labels and compared case-insensitively.
+    ``LOC-A1``. Anything outside [A-Z0-9-] becomes a hyphen, because the
+    ledger's location codes are printed on Code 128 labels and compared
+    case-insensitively. A mapping in ledger_location_map wins over this.
     """
     key = (code or "").strip().upper()
-    if overrides and key in overrides:
-        return overrides[key]
     s = re.sub(r"[^A-Z0-9-]+", "-", key).strip("-")
     s = re.sub(r"-{2,}", "-", s)
     if not s:
@@ -218,7 +226,7 @@ class ItemFacts:
     ledger_item_id: str
     name: str
     category: str
-    barcodes: list[tuple[str, bool]]
+    barcodes: list[tuple[str, bool] | tuple[str, bool, bool]]
 
 
 def item_row(event_id: str, action: str, facts: ItemFacts, at: datetime | None,
@@ -445,17 +453,25 @@ class DeliveryReport:
     failed: int = 0
     errors: list[str] = field(default_factory=list)
     unrepresented_identifiers: int = 0
+    withheld_cloud_epcs: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
 
 
+async def location_map(session: AsyncSession) -> dict[int, str]:
+    """location_id -> the printed ledger code the lab has ruled it is."""
+    return dict((await session.execute(
+        select(LedgerLocationMap.location_id, LedgerLocationMap.ledger_code)
+    )).all())
+
+
 class _Lookup:
     """Per-delivery caches; a batch maps hundreds of rows against a few dozen locations."""
 
-    def __init__(self, session: AsyncSession, overrides: dict[str, str]):
+    def __init__(self, session: AsyncSession, mapping: dict[int, str]):
         self.s = session
-        self.overrides = overrides
+        self.mapping = mapping
         self.locations: dict[int, str] = {}
         self.users: dict[int, str] = {}
 
@@ -464,7 +480,8 @@ class _Lookup:
             return None
         if loc_id not in self.locations:
             code = (await self.s.execute(select(Location.code).where(Location.id == loc_id))).scalar_one_or_none()
-            self.locations[loc_id] = ledger_location_code(code, self.overrides) if code else ""
+            self.locations[loc_id] = (
+                "" if not code else self.mapping.get(loc_id) or ledger_location_code(code))
         return self.locations[loc_id]
 
     async def user(self, user_id: int | None) -> str:
@@ -511,7 +528,8 @@ class _Lookup:
             select(ItemBarcode.barcode_value, ItemBarcode.is_primary)
             .where(ItemBarcode.item_id == item_id).order_by(ItemBarcode.id)
         )).all()
-        return item, ItemFacts(item.ledger_item_id, item.name, cat, [(v, bool(p)) for v, p in codes])
+        return item, ItemFacts(item.ledger_item_id, item.name, cat,
+                               [(v, bool(p), is_cloud_encoded_epc(v, item_id)) for v, p in codes])
 
 
 def _content(row: dict[str, str]) -> tuple:
@@ -569,7 +587,9 @@ async def _map(session: AsyncSession, ob: LedgerOutbox, device_id: str, look: _L
         last = await _last_item_row(session, ob.source_id)
         if last is not None and last["action"] != "retire" and _content(last) == _content(row):
             return None
-    report.unrepresented_identifiers += len(item_identifiers(facts.barcodes).unrepresented)
+    ids = item_identifiers(facts.barcodes)
+    report.unrepresented_identifiers += len(ids.unrepresented)
+    report.withheld_cloud_epcs += len(ids.withheld_epcs)
     return "items", row
 
 
@@ -585,7 +605,7 @@ async def deliver(session: AsyncSession, limit: int | None = BATCH) -> DeliveryR
     device = await cloud_device(session)
     if device is None:
         return report
-    look = _Lookup(session, parse_location_overrides(settings.LEDGER_LOCATION_CODES))
+    look = _Lookup(session, await location_map(session))
     await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": RELAY_INSERT_LOCK})
     while True:
         q = (select(LedgerOutbox)
@@ -674,7 +694,7 @@ async def location_catalog(session: AsyncSession) -> dict[str, Any]:
     (LedgerConfig.locations); ``aliases`` maps each printed location barcode
     (upper-cased) to its code, so a cloud QR label scans as the place it names.
     """
-    overrides = parse_location_overrides(settings.LEDGER_LOCATION_CODES)
+    mapping = await location_map(session)
     rows = (await session.execute(
         select(Location.id, Location.code, Location.name, Area.name)
         .join(Area, Area.id == Location.area_id)
@@ -684,12 +704,19 @@ async def location_catalog(session: AsyncSession) -> dict[str, Any]:
     locations: dict[str, str] = {}
     by_id: dict[int, str] = {}
     for loc_id, code, name, area in rows:
-        lc = ledger_location_code(code, overrides)
+        lc = mapping.get(loc_id) or ledger_location_code(code)
         if not lc:
             continue
         by_id[loc_id] = lc
         locations.setdefault(lc, f"{name} ({area})" if area else name)
     aliases: dict[str, str] = {}
+    for loc_id, code, _, _ in rows:
+        # The location's own code, and its unmapped LOC- form, still scan as it
+        # once a mapping points it at a printed label.
+        if loc_id in by_id and loc_id in mapping:
+            default = ledger_location_code(code)
+            if default and default != by_id[loc_id]:
+                aliases[default] = by_id[loc_id]
     if by_id:
         for loc_id, value in (await session.execute(
             select(LocationBarcode.location_id, LocationBarcode.barcode_value)

@@ -84,14 +84,18 @@ def test_location_codes_become_loc_codes():
     assert lp.ledger_location_code("lab-a s01/b03") == "LOC-LAB-A-S01-B03"
     assert lp.ledger_location_code("LOC:A1") == "LOC-A1"           # the cloud's printed QR value
     assert lp.ledger_location_code("LOC-BACK-A1") == "LOC-BACK-A1"
-    assert lp.ledger_location_code("A1", {"A1": "LOC-BACK-A1"}) == "LOC-BACK-A1"
 
 
-def test_location_overrides_must_name_loc_codes():
-    assert lp.parse_location_overrides('{"a1": "loc-back-a1"}') == {"A1": "LOC-BACK-A1"}
-    with pytest.raises(ValueError):
-        lp.parse_location_overrides('{"A1": "Back shelf"}')
-    assert lp.parse_location_overrides("") == {}
+def test_epcs_the_cloud_encoded_are_kept_out_of_the_epc_column():
+    from app.services.barcode_service import generate_epc_serial, sgtin96_epc_hex
+    cloud_sgtin = sgtin96_epc_hex(7)
+    assert lp.is_cloud_encoded_epc(cloud_sgtin, 7)
+    assert lp.is_cloud_encoded_epc(generate_epc_serial(7), 7)
+    assert not lp.is_cloud_encoded_epc("3074257BF7194E4000001A85", 7)    # a standard SGTIN-96
+    ids = lp.item_identifiers([(cloud_sgtin, False, True), ("00012345678905", True, False)])
+    assert (ids.epc, ids.serial_number, ids.withheld_epcs) == ("", cloud_sgtin, [cloud_sgtin])
+    real = lp.item_identifiers([("3074257BF7194E4000001A85", True, False)])
+    assert real.epc == "3074257BF7194E4000001A85" and real.withheld_epcs == []
 
 
 # -- the event mapping, one test per kind -----------------------------------------
@@ -529,3 +533,40 @@ async def test_only_an_admin_backfills_or_reads_the_outbox(scratch, client):
     assert status["registered"] and status["pending"] == 0 and status["stuck"] == 0
     again = (await client.post("/api/v1/ledger/cloud/backfill", headers=admin)).json()
     assert again["delivered"]["published"] == 0
+
+
+
+@needs_pg
+@pytest.mark.asyncio
+async def test_the_lab_maps_a_cloud_shelf_onto_a_printed_label_and_only_new_rows_follow(scratch, client):
+    engine, _, ids = scratch
+    viewer = _jwt(engine, "just-a-viewer")
+    admin = _jwt(engine, "lab-admin", admin=True)
+    listing = (await client.get("/api/v1/ledger/cloud/locations", headers=viewer)).json()
+    assert listing["unmapped"] == 7                       # nothing is mapped until someone rules
+    a1 = next(r for r in listing["locations"] if r["code"] == "A1")
+    assert (a1["publishes_as"], a1["ledger_code"], a1["printed_labels"]) == ("LOC-A1", None, ["LOC:A1"])
+
+    url = f"/api/v1/ledger/cloud/locations/{ids['A1']}"
+    assert (await client.put(url, json={"ledger_code": "LOC-BACK-A1"}, headers=viewer)).status_code == 403
+    assert (await client.put(url, json={"ledger_code": "Back shelf A1"}, headers=admin)).status_code == 422
+    done = (await client.put(url, json={"ledger_code": "loc-back-a1"}, headers=admin)).json()
+    assert done["publishes_as"] == "LOC-BACK-A1"
+    other = f"/api/v1/ledger/cloud/locations/{ids['B1']}"
+    assert (await client.put(other, json={"ledger_code": "LOC-BACK-A1"}, headers=admin)).status_code == 409
+
+    before = {r[0]: r[3] for r in relay_rows(engine)}
+    with engine.begin() as c:
+        eid = c.execute(sa.text("""INSERT INTO inventory_events (event_kind, item_id, to_location_id, quantity,
+                                   source, requires_override) VALUES ('STOCK_IN', :i, :l, 1, 'manual', false)
+                                   RETURNING event_id"""),
+                        {"i": ids["SUP-BROWNBOX-001"], "l": ids["A1"]}).scalar_one()
+    phone = (await client.get("/api/v1/ledger/rows?since=0&limit=1000", headers=viewer)).json()
+    new = next(r["row"] for r in phone["rows"] if r["event_id"] == eid)
+    assert new["location_context"] == "LOC-BACK-A1"
+    assert {r[0]: r[3] for r in relay_rows(engine) if r[0] in before} == before   # history unchanged
+    cat = (await client.get("/api/v1/ledger/locations", headers=viewer)).json()
+    assert cat["aliases"]["LOC:A1"] == "LOC-BACK-A1" and cat["aliases"]["LOC-A1"] == "LOC-BACK-A1"
+    assert "LOC-A1" not in cat["locations"]
+    cleared = (await client.put(url, json={"ledger_code": None}, headers=admin)).json()
+    assert cleared["publishes_as"] == "LOC-A1"

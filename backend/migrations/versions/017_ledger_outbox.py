@@ -20,7 +20,10 @@ Only the lab's real inventory is enqueued. Sandbox rows (``owner_id`` set) are
 per-user demo copies and never enter the real ledger; the relay already
 refuses a sandbox device, and the manual forbids undisclosed seeded data.
 
-Additive: one new table, five trigger functions, five triggers. No existing
+It also adds ``ledger_location_map``: the lab's ruling on which printed
+ledger label a cloud location is, empty until someone decides.
+
+Additive: two new tables, four trigger functions, three triggers. No existing
 column or row changes. The downgrade drops exactly these.
 """
 from typing import Sequence, Union
@@ -63,6 +66,25 @@ def upgrade() -> None:
     """)
     op.execute("CREATE INDEX ix_ledger_outbox_pending ON ledger_outbox (id) WHERE published_at IS NULL")
     op.execute("CREATE INDEX ix_ledger_outbox_source ON ledger_outbox (source, source_id)")
+
+    # The lab's ruling, per cloud location, on which printed ledger label it
+    # is (e.g. cloud shelf A1 -> LOC-BACK-A1). Empty until someone in the lab
+    # decides; an unmapped location publishes as LOC-<code>. Admin-edited in
+    # the cloud app. A mapping applies to rows published after it is set:
+    # rows already in the relay are permanent, so decide before the backfill.
+    op.create_table(
+        "ledger_location_map",
+        sa.Column("location_id", sa.Integer(), nullable=False),
+        sa.Column("ledger_code", sa.String(length=64), nullable=False),
+        sa.Column("updated_by", sa.Integer(), nullable=True),
+        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.PrimaryKeyConstraint("location_id", name="pk_ledger_location_map"),
+        sa.ForeignKeyConstraint(["location_id"], ["locations.id"], ondelete="CASCADE",
+                                name="fk_ledger_location_map_location_id_locations"),
+        sa.ForeignKeyConstraint(["updated_by"], ["users.id"], ondelete="SET NULL",
+                                name="fk_ledger_location_map_updated_by_users"),
+        sa.CheckConstraint("ledger_code ~ '^LOC-[A-Z0-9-]+$'", name="ledger_code"),
+    )
 
     op.execute("""
         CREATE OR REPLACE FUNCTION ledger_outbox_enqueue(src text, sid integer, what text, snap text)
@@ -158,4 +180,5 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION IF EXISTS ledger_outbox_item_barcode()")
     op.execute("DROP FUNCTION IF EXISTS ledger_outbox_item()")
     op.execute("DROP FUNCTION IF EXISTS ledger_outbox_enqueue(text, integer, text, text)")
+    op.drop_table("ledger_location_map")
     op.drop_table("ledger_outbox")

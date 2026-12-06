@@ -56,7 +56,8 @@ from app.core.database import DbSession
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.security import decode_token
 from app.models.item import Item, ItemBarcode
-from app.models.ledger import LedgerDevice, LedgerRow
+from app.models.ledger import LedgerDevice, LedgerLocationMap, LedgerRow
+from app.models.location import Area, Location, LocationBarcode
 from app.models.user import User
 from app.repositories.user_repo import UserRepository
 from app.services import ledger_publisher
@@ -496,6 +497,92 @@ async def cloud_status(principal: PrincipalDep, session: DbSession) -> dict[str,
     """Admin: the cloud device's id and what it has published, is owed, or could not publish."""
     _require_admin(principal)
     return await ledger_publisher.outbox_status(session)
+
+
+class LocationMapping(BaseModel):
+    # A printed ledger code such as LOC-BACK-A1, or null to clear the ruling.
+    ledger_code: str | None = Field(default=None, max_length=64)
+
+
+async def _mapping_rows(session: AsyncSession) -> list[dict[str, Any]]:
+    mapping = await ledger_publisher.location_map(session)
+    rows = (await session.execute(
+        select(Location.id, Location.code, Location.name, Area.name)
+        .join(Area, Area.id == Location.area_id)
+        .where(Location.owner_id.is_(None), Location.is_active.is_(True))
+        .order_by(Location.code)
+    )).all()
+    labels: dict[int, list[str]] = {}
+    for loc_id, value in (await session.execute(
+        select(LocationBarcode.location_id, LocationBarcode.barcode_value)
+        .where(LocationBarcode.location_id.in_([r[0] for r in rows] or [0]))
+        .order_by(LocationBarcode.id)
+    )).all():
+        labels.setdefault(loc_id, []).append(value)
+    out = []
+    for loc_id, code, name, area in rows:
+        default = ledger_publisher.ledger_location_code(code)
+        out.append({
+            "location_id": loc_id, "code": code, "name": name, "area": area,
+            "printed_labels": labels.get(loc_id, []),
+            "default_code": default,
+            "ledger_code": mapping.get(loc_id),
+            "publishes_as": mapping.get(loc_id) or default,
+        })
+    return out
+
+
+@router.get("/cloud/locations")
+async def cloud_locations(principal: PrincipalDep, session: DbSession) -> dict[str, Any]:
+    """Each real cloud location, the ledger code it publishes as, and the lab's ruling if any.
+
+    Unmapped is the default and is not a guess: the cloud's shelves and the
+    ledger's printed labels were made separately, and only someone in the lab
+    can say which are the same place.
+    """
+    if principal.user is None:
+        raise HTTPException(status_code=403, detail="a signed-in user is required")
+    rows = await _mapping_rows(session)
+    return {"locations": rows, "unmapped": sum(1 for r in rows if not r["ledger_code"])}
+
+
+@router.put("/cloud/locations/{location_id}")
+async def set_cloud_location(
+    location_id: int, body: LocationMapping, principal: PrincipalDep, session: DbSession,
+) -> dict[str, Any]:
+    """Admin: rule that a cloud location is a printed ledger place, or clear the ruling.
+
+    Applies to rows published from now on; rows already in the relay are
+    permanent (a correction row is the ledger's way to change one).
+    """
+    user = _require_admin(principal)
+    loc = (await session.execute(
+        select(Location).where(Location.id == location_id, Location.owner_id.is_(None))
+    )).scalar_one_or_none()
+    if loc is None:
+        raise HTTPException(status_code=404, detail="no such location")
+    existing = (await session.execute(
+        select(LedgerLocationMap).where(LedgerLocationMap.location_id == location_id)
+    )).scalar_one_or_none()
+    code = (body.ledger_code or "").strip().upper()
+    if not code:
+        if existing is not None:
+            await session.delete(existing)
+    else:
+        if not ledger_publisher.LEDGER_CODE_RE.match(code):
+            raise HTTPException(status_code=422, detail="a ledger location code looks like LOC-BACK-A1")
+        taken = (await session.execute(
+            select(LedgerLocationMap.location_id).where(
+                LedgerLocationMap.ledger_code == code, LedgerLocationMap.location_id != location_id)
+        )).scalar_one_or_none()
+        if taken is not None:
+            raise HTTPException(status_code=409, detail=f"{code} is already mapped to another cloud location")
+        if existing is None:
+            session.add(LedgerLocationMap(location_id=location_id, ledger_code=code, updated_by=user.id))
+        else:
+            existing.ledger_code, existing.updated_by, existing.updated_at = code, user.id, _now()
+    await session.flush()
+    return next(r for r in await _mapping_rows(session) if r["location_id"] == location_id)
 
 
 def _whereabouts(row: dict[str, str]) -> bool:
