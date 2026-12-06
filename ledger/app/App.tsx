@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Toaster } from "react-hot-toast";
+import toast, { Toaster } from "react-hot-toast";
 import {
   ClipboardList, Download, FlaskConical, HeartPulse, LayoutDashboard, LogOut, Package, QrCode, RefreshCw,
   ScanLine, Share, X,
@@ -22,6 +22,7 @@ import { HealthPanel } from "./components/HealthPanel.tsx";
 import { SyncPanel } from "./components/SyncPanel.tsx";
 import type { CloudSyncStatus, EventRow, ItemRow, StatusView, StoreMeta } from "../service/types.ts";
 import { CloudBadge } from "./components/CloudSyncCard.tsx";
+import { CloudFirstRun } from "./components/CloudFirstRun.tsx";
 import { runtimeStory } from "./runtimeStory.ts";
 
 type Tab = "scan" | "status" | "items" | "log" | "sync" | "health";
@@ -208,6 +209,29 @@ export function App() {
   // the facts (the phone build, a bare browser tab, the lab program with or
   // without cloud sync and a sync folder), never a fixed slogan.
   const cloudNow = cloud ?? booted.service.cloudStatus();
+
+  // An empty ledger on a device that can reach the cloud offers the lab's
+  // inventory first: it is already there, published by the cloud app.
+  const firstRun = (onAddItems?: () => void) => !booted.service.canCloudSync() ? undefined : (
+    <CloudFirstRun
+      connected={Boolean(cloudNow?.connected)}
+      onConnect={() => {
+        setTab("sync");
+        requestAnimationFrame(() => {
+          const field = document.getElementById("cloud-username");
+          field?.scrollIntoView({ block: "center" });
+          field?.focus();
+        });
+      }}
+      onSync={async () => {
+        const r = await booted.service.syncCloud().catch(() => null);
+        setCloud(booted.service.cloudStatus());
+        if (r && !r.ok && r.error) toast.error(r.error);
+        await refresh();
+      }}
+      onAddItems={onAddItems}
+    />
+  );
   const story = runtimeStory({
     pwa: booted.pwa,
     hasHost: Boolean(booted.hostMeta),
@@ -375,7 +399,8 @@ export function App() {
         />
       )}
       {tab === "status" && (
-        <StatusTable status={status} events={events} onGoToItems={() => setTab("items")} />
+        <StatusTable status={status} events={events} onGoToItems={() => setTab("items")}
+                     firstRun={firstRun(() => setTab("items"))} />
       )}
       {tab === "items" && (
         <ItemsPanel
@@ -386,6 +411,7 @@ export function App() {
           onView={setItemsView}
           labelItems={labelItems}
           onPrint={openPrint}
+          firstRun={firstRun()}
         />
       )}
       {tab === "log" && <LogPanel events={events} />}

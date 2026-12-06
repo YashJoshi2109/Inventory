@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import toast from "react-hot-toast";
 import { FileUp, KeyRound, Lock, PackagePlus, Printer } from "lucide-react";
 import {
@@ -33,7 +33,7 @@ const VIEW_SUBTITLE: Record<Exclude<ItemsView, "master">, string> = {
  * the error it is given -- it does not know what a check digit is.
  */
 export function ItemsPanel({
-  service, items, onChanged, view, onView, labelItems, onPrint,
+  service, items, onChanged, view, onView, labelItems, onPrint, firstRun,
 }: {
   service: LedgerService;
   items: ItemRow[];
@@ -43,6 +43,8 @@ export function ItemsPanel({
   /** Current items, one per item id, for codes and labels. */
   labelItems: LabelItem[];
   onPrint: (kind: "items" | "shelves" | "commands") => void;
+  /** Shown above the forms while the item master is empty, where the cloud can fill it. */
+  firstRun?: ReactNode;
 }) {
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("");
@@ -278,6 +280,8 @@ export function ItemsPanel({
           )}
         </Card>
       </div>
+
+      {items.length === 0 && firstRun && <Card>{firstRun}</Card>}
 
       <Table stack caption="Item master ledger">
         <THead>

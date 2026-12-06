@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { AlertOctagon, CircleHelp, LogOut, Package, PackageCheck, PackagePlus } from "lucide-react";
 import {
   Badge, Button, Card, EmptyState, Page, PageHeader, SectionTitle, SkeletonCard, StatCard,
@@ -39,8 +40,12 @@ const STATUS_DOT: Record<string, string> = {
 };
 
 export function StatusTable({
-  status, events, onGoToItems,
-}: { status: StatusView | null; events: EventRow[]; onGoToItems: () => void }) {
+  status, events, onGoToItems, firstRun,
+}: {
+  status: StatusView | null; events: EventRow[]; onGoToItems: () => void;
+  /** Shown instead of the plain empty state where the lab's inventory can come from the cloud. */
+  firstRun?: ReactNode;
+}) {
   if (!status) {
     return <Page><SkeletonCard rows={5} /></Page>;
   }
@@ -57,25 +62,31 @@ export function StatusTable({
         subtitle="Never stored: recomputed from every row each time it is shown."
       />
 
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
-        <StatCard title="Items tracked" value={status.rows.length} icon={Package} tone="blue" />
-        <StatCard title="On a shelf" value={count("on-shelf")} icon={PackageCheck} tone="green" />
-        <StatCard title="Checked out" value={count("checked-out")} icon={LogOut} tone="orange" />
-        <StatCard title="Conflicts" value={status.conflicts.length} icon={AlertOctagon} tone="red"
-                  subtitle="resolved on the Sync tab" />
-        <StatCard title="Unknown scans" value={status.unknownScans.length} icon={CircleHelp} tone="violet"
-                  subtitle="recorded, never dropped" />
-      </div>
+      {/* A new device: the one useful thing is to load the lab's items, so it
+          comes first, where a phone shows it without scrolling past zeros. */}
+      {status.rows.length === 0 && firstRun ? <Card>{firstRun}</Card> : (
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+          <StatCard title="Items tracked" value={status.rows.length} icon={Package} tone="blue" />
+          <StatCard title="On a shelf" value={count("on-shelf")} icon={PackageCheck} tone="green" />
+          <StatCard title="Checked out" value={count("checked-out")} icon={LogOut} tone="orange" />
+          <StatCard title="Conflicts" value={status.conflicts.length} icon={AlertOctagon} tone="red"
+                    subtitle="resolved on the Sync tab" />
+          <StatCard title="Unknown scans" value={status.unknownScans.length} icon={CircleHelp} tone="violet"
+                    subtitle="recorded, never dropped" />
+        </div>
+      )}
 
       {status.rows.length === 0 ? (
-        <Card>
-          <EmptyState
-            icon={<PackagePlus size={40} aria-hidden="true" />}
-            title="No items registered yet."
-            description="Add one on the Items tab, or import the lab catalog sheet."
-            action={<Button size="touch" onClick={onGoToItems}>Go to Items</Button>}
-          />
-        </Card>
+        firstRun ? null : (
+          <Card>
+            <EmptyState
+              icon={<PackagePlus size={40} aria-hidden="true" />}
+              title="No items registered yet."
+              description="Add one on the Items tab, or import the lab catalog sheet."
+              action={<Button size="touch" onClick={onGoToItems}>Go to Items</Button>}
+            />
+          </Card>
+        )
       ) : (
         <Table stack caption="Derived status of every item">
           <THead>
