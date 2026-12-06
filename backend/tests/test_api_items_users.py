@@ -8,6 +8,8 @@ What is pinned here:
   * PATCH /items/{id} answers 200 with the updated item. It used to answer 500
     because the handler serialised the item after a flush had expired the
     server-generated ``updated_at`` column.
+  * DELETE /users/bulk reaches the bulk handler. It used to be declared after
+    DELETE /users/{user_id}, which matched "bulk" first and answered 422.
 """
 from __future__ import annotations
 
@@ -134,3 +136,42 @@ async def test_patch_unknown_item_is_404(sync_engine, client):
     finally:
         _delete_users(sync_engine, [admin_id])
 
+
+@pytest.mark.asyncio
+async def test_bulk_delete_users_reaches_the_bulk_handler(sync_engine, client):
+    admin_id = _make_user(sync_engine, superuser=True)
+    victims = [_make_user(sync_engine), _make_user(sync_engine)]
+    try:
+        r = await client.request("DELETE", "/api/v1/users/bulk", json=victims, headers=_auth(admin_id))
+        assert r.status_code == 200, r.text
+        assert "Permanently deleted 2 user(s)" in r.json()["message"]
+        with sync_engine.connect() as conn:
+            left = conn.execute(sa.text("SELECT count(*) FROM users WHERE id = ANY(:ids)"),
+                                {"ids": victims}).scalar_one()
+        assert left == 0
+    finally:
+        _delete_users(sync_engine, [admin_id, *victims])
+
+
+@pytest.mark.asyncio
+async def test_bulk_delete_refuses_your_own_account(sync_engine, client):
+    admin_id = _make_user(sync_engine, superuser=True)
+    try:
+        r = await client.request("DELETE", "/api/v1/users/bulk", json=[admin_id], headers=_auth(admin_id))
+        assert r.status_code == 400, r.text
+    finally:
+        _delete_users(sync_engine, [admin_id])
+
+
+@pytest.mark.asyncio
+async def test_single_user_delete_still_deactivates(sync_engine, client):
+    admin_id = _make_user(sync_engine, superuser=True)
+    target = _make_user(sync_engine)
+    try:
+        r = await client.delete(f"/api/v1/users/{target}", headers=_auth(admin_id))
+        assert r.status_code == 200, r.text
+        with sync_engine.connect() as conn:
+            active = conn.execute(sa.text("SELECT is_active FROM users WHERE id = :i"), {"i": target}).scalar_one()
+        assert active is False
+    finally:
+        _delete_users(sync_engine, [admin_id, target])
