@@ -3,6 +3,8 @@ import { createServer } from "node:net";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DESKTOP, launch, login, removeRoot, tab, type Instance } from "./fixtures.ts";
+import { BUDGETS } from "../../ledger/e2e/budgets.ts";
+import { READER_LIVE_SECONDS } from "../src/reader/hub.ts";
 
 /**
  * Live RFID input on the desktop: a handheld bridge posts reads to the local
@@ -14,10 +16,11 @@ import { DESKTOP, launch, login, removeRoot, tab, type Instance } from "./fixtur
 
 const KEY = "e2e-key-".padEnd(48, "0");
 const EPC = "E28011700000020F1AD9C0A1";
-/** The hub's liveness window (desktop/src/reader/hub.ts READER_LIVE_SECONDS) plus a margin. */
-const IDLE_MS = 12_000;
-/** How often the simulated bridge posts. */
-const STREAM_INTERVAL_MS = 400;
+/**
+ * How long the page may take to say READER OFFLINE once input stops: the
+ * hub's liveness window, plus the suite's allowance for one step.
+ */
+const IDLE_MS = READER_LIVE_SECONDS * 1000 + BUDGETS.actionMs;
 
 let inst: Instance;
 let port = 0;
@@ -66,21 +69,25 @@ test("READER OFFLINE with nothing arriving; pushed reads become observation rows
   });
   expect(refused.status).toBe(401);
 
-  // A bridge streaming: antenna 1 for a few windows, then antenna 3 for more
-  // than N windows. The main process's window timer runs on its own clock, so
-  // the reads are steady rather than one per window.
+  // A bridge streaming: one batch into each of two windows on antenna 1, then
+  // one into each of four on antenna 3 (a move must hold N=3). The main
+  // process closes windows on its own timer, so each batch waits, by
+  // condition, for the window it landed in to close.
+  const windowsClosed = () => page.evaluate(() =>
+    (window as unknown as { ledgerDesktop: { rfidStatus(): Promise<{ windowsClosed: number }> } })
+      .ledgerDesktop.rfidStatus().then((s) => s.windowsClosed));
   let posted = 0;
-  for (const [antenna, ms] of [[1, 7_000], [3, 14_000]] as const) {
-    const until = Date.now() + ms;
-    while (Date.now() < until) {
+  for (const [antenna, windows] of [[1, 2], [3, 4]] as const) {
+    for (let w = 0; w < windows; w++) {
+      const before = await windowsClosed();
       const res = await post("/api/read", { reads: [{ epc: EPC, antenna, rssi: -45, count: 8, reader_id: "unitech-rp902-01" }] });
       expect(res.status).toBe(200);
       posted++;
-      await page.waitForTimeout(STREAM_INTERVAL_MS);
+      await expect(banner).toHaveAttribute("data-live", "true");
+      await expect.poll(windowsClosed, { timeout: BUDGETS.actionMs }).toBeGreaterThan(before);
     }
-    await expect(banner).toHaveAttribute("data-live", "true");
   }
-  await expect.poll(() => logRows().filter((r) => r[5] === "observation").map((r) => [r[16], r[7]]), { timeout: 15_000 })
+  await expect.poll(() => logRows().filter((r) => r[5] === "observation").map((r) => [r[16], r[7]]), { timeout: BUDGETS.actionMs })
     .toEqual([["appeared", "LOC-ZONE-A"], ["moved", "LOC-ZONE-C"]]);
   const obs = logRows().filter((r) => r[5] === "observation");
   for (const r of obs) {
@@ -97,12 +104,11 @@ test("READER OFFLINE with nothing arriving; pushed reads become observation rows
 
   // A handheld trigger pull goes through the scan grammar and keeps its fields.
   expect((await post("/api/scan", { epc: EPC, reader_id: "unitech-rp902-01", read_count: 3, avg_rssi_dbm: -51.5 })).status).toBe(200);
-  await expect.poll(() => logRows().filter((r) => r[5] === "epc").map((r) => [r[9], r[11], r[12]]), { timeout: 10_000 })
+  await expect.poll(() => logRows().filter((r) => r[5] === "epc").map((r) => [r[9], r[11], r[12]]), { timeout: BUDGETS.actionMs })
     .toEqual([["unitech-rp902-01", "-51.5", "3"]]);
 
   // And when the bridge goes quiet, the page says so.
-  await page.waitForTimeout(IDLE_MS);
-  await expect(banner).toHaveAttribute("data-live", "false");
+  await expect(banner).toHaveAttribute("data-live", "false", { timeout: IDLE_MS });
   await expect(banner).toContainText("READER OFFLINE");
   expect(inst.external).toEqual([]);
 });

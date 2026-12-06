@@ -3,7 +3,8 @@ import { pbkdf2Sync } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startHost, cleanup, type RunningHost } from "./fixtures.ts";
+import { appReady, startHost, cleanup, type RunningHost } from "./fixtures.ts";
+import { BUDGETS } from "./budgets.ts";
 
 /**
  * Item CRUD, relabel, the cycle count and the RFID import, end to end on the
@@ -43,6 +44,7 @@ async function isolate(page: Page) {
 const tab = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).click();
 
 async function login(page: Page, name = "maria") {
+  await appReady(page);
   await page.getByLabel("your name").fill(name);
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await expect(page.getByRole("button", { name: "scan", exact: true })).toBeVisible();
@@ -71,7 +73,7 @@ async function shots(page: Page, name: string) {
   for (const theme of ["light", "dark"] as const) {
     const current = await page.evaluate(() => document.documentElement.getAttribute("data-theme"));
     if (current !== theme) await page.getByRole("button", { name: `Switch to ${theme} mode` }).click();
-    await page.waitForTimeout(THEME_SETTLE_MS);
+    await atRest(page, theme);
     for (const width of [390, 1440]) {
       // The shell scrolls inside <main>, so a full-page shot is the viewport
       // grown to the content's height, from the top.
@@ -89,8 +91,18 @@ async function shots(page: Page, name: string) {
   await page.setViewportSize({ width: 1440, height: 900 });
 }
 
-/** The theme cross-fades; a screenshot taken mid-fade shows neither theme. */
-const THEME_SETTLE_MS = 400;
+/**
+ * The theme is applied and nothing finite is still moving: a screenshot
+ * taken mid cross-fade shows neither theme. Waited for by condition, inside
+ * the suite's settle allowance, never by the clock.
+ */
+async function atRest(page: Page, theme: "light" | "dark") {
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.waitForFunction(() => document.fonts.status === "loaded"
+    && document.getAnimations().every((a) =>
+      a.playState !== "running" || a.effect?.getTiming().iterations === Infinity),
+  undefined, { polling: 50, timeout: BUDGETS.settleMs });
+}
 
 test("create, edit, retire and restore an item, offline, with the admin PIN", async ({ page }) => {
   await isolate(page);

@@ -385,15 +385,15 @@ test("Fitts: the guide, the codes views and the print view keep every control at
   expect(external).toEqual([]);
 });
 
-test("Doherty and Fitts on the new flows: a count's summary in under 400 ms, every new control 44 px", async ({ page }) => {
+test("Doherty and Fitts on the new flows: a count's summary is fed back in time, every new control 44 px", async ({ page }) => {
   await isolate(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(host.url);
   await login(page);
   for (const code of ["LOC-BACK-G6", "CMD-CYCLE-COUNT"]) await timedScan(page, code);
   const done = await timedScan(page, "CMD-DONE");
-  expect(done.ackMs, "CMD-DONE acknowledged").toBeLessThan(400);
-  expect(done.doneMs, "count summary shown").toBeLessThan(400);
+  expect(done.ackMs, "CMD-DONE: first feedback painted").toBeLessThan(BUDGETS.dohertyMs);
+  expect(done.doneMs, "CMD-DONE: count summary painted").toBeLessThan(BUDGETS.scanOutcomeMs);
   const summary = page.getByTestId("count-summary");
   await expect(summary).toBeVisible();
   for (const name of ["Finish count", "Keep counting"]) {
@@ -544,14 +544,14 @@ for (const vp of VIEWPORTS) for (const theme of ["light", "dark"] as const) {
     await page.getByLabel("description").fill(`Axe probe ${vp.name} ${theme}`);
     await page.getByRole("button", { name: "Register item", exact: true }).click();
     await page.getByRole("button", { name: /^ITM-/ }).first().click();
-    await audit("item detail");
+    await axeAudit(page, "item detail", "main");
     await page.getByRole("button", { name: "Retire item", exact: true }).click();
-    await audit("item detail: retire form");
+    await axeAudit(page, "item detail: retire form", "main");
     await page.getByRole("button", { name: "Keep it in use", exact: true }).click();
     await tab(page, "status");
     await page.getByRole("button", { name: "Movement", exact: true }).click();
     await page.getByTestId("rfid-settings").locator("summary").click();
-    await audit("status: movement, settings open");
+    await axeAudit(page, "status: movement, settings open", "main");
     await page.getByRole("button", { name: "Item status", exact: true }).click();
     await tab(page, "items");
     await page.getByRole("button", { name: "Commands", exact: true }).click();
