@@ -93,6 +93,8 @@ export function ScanPanel({
   const [standing, setStanding] = useState<
     { command: string; locationLabel: string; secondsRemaining: number | null } | null>(null);
   const [confirmTo, setConfirmTo] = useState("");
+  /** A count is being written: its button stays disabled until it is. */
+  const [committing, setCommitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const historyKey = useRef(0);
   const modeRef = useRef<Mode>(mode);
@@ -159,7 +161,9 @@ export function ScanPanel({
 
   /** CMD-DONE showed the summary; this writes the missing rows and ends the count. */
   async function commitCount() {
+    if (committing) return;
     setError(null);
+    setCommitting(true);
     try {
       const summary = await service.commitCount();
       setLast(null);
@@ -170,6 +174,7 @@ export function ScanPanel({
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      setCommitting(false);
       inputRef.current?.focus();
     }
   }
@@ -344,6 +349,7 @@ export function ScanPanel({
                     onConfirm={(id, to) => { void confirmPlace(id, to); setConfirmTo(""); }}
                     onIgnore={() => { setLast(null); inputRef.current?.focus(); }}
                     onCommitCount={() => void commitCount()}
+                    committing={committing}
                   />
                 )}
               </div>
@@ -472,7 +478,7 @@ function Feedback({
 }
 
 function Outcome({
-  last, raw, locations, confirmTo, setConfirmTo, onConfirm, onIgnore, onCommitCount,
+  last, raw, locations, confirmTo, setConfirmTo, onConfirm, onIgnore, onCommitCount, committing,
 }: {
   last: ScanOutcome;
   raw: string;
@@ -482,9 +488,10 @@ function Outcome({
   onConfirm: (eventId: string, location: string) => void;
   onIgnore: () => void;
   onCommitCount: () => void;
+  committing: boolean;
 }) {
   if (last.result === "count-summary") {
-    return <CountSummaryCard summary={last.summary} locations={locations} onCommit={onCommitCount} onKeepCounting={onIgnore} />;
+    return <CountSummaryCard summary={last.summary} locations={locations} onCommit={onCommitCount} onKeepCounting={onIgnore} busy={committing} />;
   }
   if (last.result === "armed") {
     return (
@@ -567,11 +574,12 @@ function Outcome({
  * yet: the count is shown, and the missing rows are written only when the
  * person says so. Keeping on counting leaves the count open.
  */
-function CountSummaryCard({ summary, locations, onCommit, onKeepCounting }: {
+function CountSummaryCard({ summary, locations, onCommit, onKeepCounting, busy }: {
   summary: CountSummary;
   locations: Record<string, string>;
   onCommit: () => void;
   onKeepCounting: () => void;
+  busy: boolean;
 }) {
   const place = locations[summary.place] ?? summary.place;
   const missing = summary.missing.length;
@@ -593,7 +601,7 @@ function CountSummaryCard({ summary, locations, onCommit, onKeepCounting }: {
         </div>
       ) : <p>Everything expected here was found.</p>}
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="touch" onClick={onCommit}>
+        <Button type="button" size="touch" onClick={onCommit} disabled={busy} loading={busy}>
           {missing ? `Mark ${missing} missing and finish` : "Finish count"}
         </Button>
         <Button type="button" size="touch" variant="secondary" onClick={onKeepCounting}>Keep counting</Button>

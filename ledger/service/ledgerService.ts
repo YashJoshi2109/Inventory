@@ -25,7 +25,7 @@ import {
 import { correctionMarks, itemHistory, type CorrectionMark, type ItemHistory } from "../core/history.ts";
 import { handheldColumns, type EventFields, type HandheldFields } from "../core/rfidImport.ts";
 import { missingFields, summarizeCount, type CountSummary } from "../core/cycleCount.ts";
-import type { LedgerStore, StoreMeta } from "../store/types.ts";
+import type { Delivery, LedgerStore, NewEvent, StoreMeta } from "../store/types.ts";
 import {
   DEFAULT_CONFIG, type BootstrapReport, type Classification, type LedgerConfig,
   type LedgerMirror, type PublishResult, type ScanOutcome, type StatusView,
@@ -104,6 +104,11 @@ export interface LedgerServiceOptions {
   photos?: PhotoStore;
 }
 
+/** The delivery channel the desktop reader's outbox ids are recorded under. */
+export const READER_OUTBOX_CHANNEL = "reader-outbox";
+/** The station a handheld scan uses when its bridge sends no reader id. */
+const HANDHELD_DEFAULT_SOURCE = "handheld";
+
 /** How many recent moves the Movement view lists. */
 export const MOVEMENT_RECENT_LIMIT = 50;
 
@@ -165,6 +170,12 @@ interface Mode {
   count?: CountSession;
 }
 
+/** What a scanning station has armed and which command stands there. */
+interface Station {
+  armed: Armed | null;
+  mode: Mode | null;
+}
+
 /** What an open cycle count has seen. Session state: a reload ends the count unwritten. */
 interface CountSession {
   startedUtc: string;
@@ -189,8 +200,10 @@ export class LedgerService {
 
   /** Ephemeral session state. Deliberately not persisted. */
   private user = "";
-  private armed: Armed | null = null;
-  private mode: Mode | null = null;
+  /** The keyboard (wedge, camera, typed) station: what is armed and which command stands. */
+  private readonly keyboard: Station = { armed: null, mode: null };
+  /** One station per handheld reader id (see stationFor). */
+  private readonly handhelds = new Map<string, Station>();
   /** The admin session ends at this time; 0 when locked. */
   private adminUntilMs = 0;
   /**
@@ -206,6 +219,8 @@ export class LedgerService {
    * Upper-cased value -> upper-cased code.
    */
   private readonly locationAliases = new Map<string, string>();
+  /** The reader take in progress, so two never run at once. */
+  private taking: Promise<{ observations: number; scans: number; refused: string[] }> | null = null;
   /** addItem calls queue behind this so two never read the same max id. */
   private itemAllocation: Promise<void> = Promise.resolve();
 
@@ -272,21 +287,22 @@ export class LedgerService {
   /**
    * The command in force, or null. Reading it is what expires it, exactly as
    * getArmed() does: there is no timer, so nothing fires while the lab's
-   * laptop is asleep.
+   * laptop is asleep. Without a station, the keyboard station's.
    */
-  getMode(): { command: CommandVerb; location: string; locationLabel: string; secondsRemaining: number | null } | null {
-    if (!this.mode) return null;
-    if (this.mode.expiresAtMs !== null && this.mode.expiresAtMs <= this.nowMs()) {
-      this.mode = null;
+  getMode(station: Station = this.keyboard): { command: CommandVerb; location: string; locationLabel: string; secondsRemaining: number | null } | null {
+    const mode = station.mode;
+    if (!mode) return null;
+    if (mode.expiresAtMs !== null && mode.expiresAtMs <= this.nowMs()) {
+      station.mode = null;
       return null;
     }
     return {
-      command: this.mode.command,
-      location: this.mode.location,
-      locationLabel: this.mode.location ? this.labelFor(this.mode.location) : "",
-      secondsRemaining: this.mode.expiresAtMs === null
+      command: mode.command,
+      location: mode.location,
+      locationLabel: mode.location ? this.labelFor(mode.location) : "",
+      secondsRemaining: mode.expiresAtMs === null
         ? null
-        : Math.round((this.mode.expiresAtMs - this.nowMs()) / 1000),
+        : Math.round((mode.expiresAtMs - this.nowMs()) / 1000),
     };
   }
 
@@ -295,15 +311,30 @@ export class LedgerService {
     return (this.config.commandIdleSeconds ?? COMMAND_IDLE_SECONDS) * 1000;
   }
 
-  getArmed(): { location: string; label: string; msRemaining: number } | null {
-    if (!this.armed || this.armed.kind !== "location") return null;
-    const msRemaining = this.armed.expiresAtMs - this.nowMs();
+  getArmed(station: Station = this.keyboard): { location: string; label: string; msRemaining: number } | null {
+    const armed = station.armed;
+    if (!armed || armed.kind !== "location") return null;
+    const msRemaining = armed.expiresAtMs - this.nowMs();
     if (msRemaining <= 0) return null;
     return {
-      location: this.armed.value,
-      label: this.labelFor(this.armed.value),
+      location: armed.value,
+      label: this.labelFor(armed.value),
       msRemaining,
     };
+  }
+
+  /**
+   * The station a handheld's scans arm and count in: one per reader id, kept
+   * apart from the keyboard's, so a trigger pull on a handheld across the room
+   * never lands on the shelf someone just armed at the bench.
+   */
+  private stationFor(source: string): Station {
+    let st = this.handhelds.get(source);
+    if (!st) {
+      st = { armed: null, mode: null };
+      this.handhelds.set(source, st);
+    }
+    return st;
   }
 
   /** The printed name for a location code, whatever case either is in. */
@@ -356,32 +387,41 @@ export class LedgerService {
    * A location scan arms placement. Any other scan is logged immediately --
    * even an unrecognised one, because a swallowed scan is an item that quietly
    * stops being tracked.
+   *
+   * `source` names a handheld (its reader id): its scans arm and count in a
+   * station of their own. `delivery` is the reader outbox id this scan came
+   * from, recorded in the same transaction as the row (takeReaderInput).
    */
-  async scan(raw: string, opts: { mode?: "auto" | "checkout" | "return"; handheld?: HandheldFields } = {}): Promise<ScanOutcome> {
+  async scan(raw: string, opts: {
+    mode?: "auto" | "checkout" | "return"; handheld?: HandheldFields; source?: string; delivery?: Delivery;
+  } = {}): Promise<ScanOutcome> {
     if (!this.user) throw new Error("pick your name before scanning");
     const code = (raw ?? "").trim();
     if (!code) throw new Error("empty scan");
 
+    const st = opts.source ? this.stationFor(opts.source) : this.keyboard;
     const classification = this.classify(code);
     const mode = opts.mode ?? "auto";
+    // Checked before anything is written: a bad field refuses the whole scan.
+    const handheld = handheldColumns(opts.handheld);
 
     if (classification.kind === "command" && classification.command) {
-      return this.runCommand(classification.command, classification.value);
+      return this.runCommand(st, classification.command, classification.value, opts.delivery);
     }
 
     if (classification.kind === "location" && mode === "auto") {
       // A place scan supersedes a standing command, the same way an explicit
       // command supersedes arming: the last thing scanned is what the person
       // in front of the scanner meant.
-      this.mode = null;
+      st.mode = null;
       const expiresAtMs = this.nowMs() + this.config.armSeconds * 1000;
-      this.armed = { kind: "location", value: classification.value, expiresAtMs };
-      const event = await this.appendAndMirror({
+      st.armed = { kind: "location", value: classification.value, expiresAtMs };
+      await this.appendAndMirror({
         event_type: "location",
         value: classification.value,
         user: this.user,
-      });
-      void event;
+        ...handheld.columns,
+      }, opts.delivery);
       return {
         result: "armed",
         location: classification.value,
@@ -394,24 +434,23 @@ export class LedgerService {
     let command = "";
     if (mode === "checkout" || mode === "return") {
       command = mode;
-      this.armed = null;                 // an explicit command supersedes arming
+      st.armed = null;                   // an explicit command supersedes arming
     } else {
-      const standing = this.getMode();
+      const standing = this.getMode(st);
       if (standing) {
         // A scanned CMD- code governs until CMD-DONE. A count carries the place
         // it started from; check-out and return carry none.
         command = standing.command === "cycle-count" ? "count" : standing.command;
         location = standing.location;
-        if (this.mode && this.mode.expiresAtMs !== null) {
-          this.mode.expiresAtMs = this.nowMs() + this.idleMs();   // idle, not elapsed
+        if (st.mode && st.mode.expiresAtMs !== null) {
+          st.mode.expiresAtMs = this.nowMs() + this.idleMs();   // idle, not elapsed
         }
       } else {
-        const armed = this.getArmed();
+        const armed = this.getArmed(st);
         if (armed) { location = armed.location; command = "place"; }
       }
     }
 
-    const handheld = handheldColumns(opts.handheld);
     const notes = [classification.kind === "unrecognised" ? UNRECOGNISED_MARKER : "", handheld.tidNote]
       .filter(Boolean).join("; ");
     const event = await this.appendAndMirror({
@@ -422,13 +461,13 @@ export class LedgerService {
       command_context: command,
       ...handheld.columns,
       notes,
-    });
+    }, opts.delivery);
 
     const registry = buildRegistry(await this.store.getItems());
     const item = registry.resolve(classification.value);
-    if (command === "count" && this.mode?.count) {
-      if (item) this.mode.count.seen.add(item.item_id);
-      else this.mode.count.unknown.push(classification.value);
+    if (command === "count" && st.mode?.count) {
+      if (item) st.mode.count.seen.add(item.item_id);
+      else st.mode.count.unknown.push(classification.value);
     }
 
     const needsConfirmation = !command || !item;
@@ -447,23 +486,26 @@ export class LedgerService {
    * A CMD- code from the station sheet. The row is appended whatever happens,
    * because a swallowed scan is a scan the person believes was recorded.
    */
-  private async runCommand(command: CommandVerb, code: string): Promise<ScanOutcome> {
-    if (command === "done" && this.mode?.count) {
+  private async runCommand(st: Station, command: CommandVerb, code: string, delivery?: Delivery): Promise<ScanOutcome> {
+    if (command === "done" && st.mode?.count) {
       // Ending a count writes a verdict on every item it did not find, so the
       // person sees that verdict first (commitCount) and may keep counting.
-      return { result: "count-summary", summary: await this.countSummary() };
+      // Nothing is written now; a delivered handheld CMD-DONE is still marked
+      // delivered, so it is not offered again.
+      if (delivery) await this.store.markDelivered(delivery);
+      return { result: "count-summary", summary: await this.countSummary(st.mode) };
     }
     if (command === "done") {
-      const ending = this.mode;
-      this.mode = null;
-      this.armed = null;
+      const ending = st.mode;
+      st.mode = null;
+      st.armed = null;
       await this.appendAndMirror({
         event_type: "command",
         value: code,
         user: this.user,
         location_context: ending?.location ?? "",
         command_context: "done",
-      });
+      }, delivery);
       return {
         result: "mode",
         command,
@@ -477,14 +519,14 @@ export class LedgerService {
       // "To count a place: scan its location label, then this." Without a place
       // there is nothing to count against, and guessing one would invent a
       // shelf's contents.
-      const armed = this.getArmed();
+      const armed = this.getArmed(st);
       const start = await this.appendAndMirror({
         event_type: "command",
         value: code,
         user: this.user,
         location_context: armed?.location ?? "",
         command_context: "cycle-count",
-      });
+      }, delivery);
       if (!armed) {
         return {
           result: "needs-location",
@@ -494,11 +536,11 @@ export class LedgerService {
       }
       const placedBefore = new Set((await this.getStatus()).rows
         .filter((r) => r.location.toUpperCase() === armed.location.toUpperCase()).map((r) => r.item_id));
-      this.mode = {
+      st.mode = {
         command, location: armed.location, expiresAtMs: null,
         count: { startedUtc: start.datetime_utc, placedBefore, seen: new Set(), unknown: [] },
       };
-      this.armed = null;
+      st.armed = null;
       return {
         result: "mode",
         command,
@@ -510,56 +552,68 @@ export class LedgerService {
 
     // check-out and return
     const expiresAtMs = this.nowMs() + this.idleMs();
-    this.mode = { command, location: "", expiresAtMs };
-    this.armed = null;
+    st.mode = { command, location: "", expiresAtMs };
+    st.armed = null;
     await this.appendAndMirror({
       event_type: "command",
       value: code,
       user: this.user,
       command_context: command,
-    });
+    }, delivery);
     return { result: "mode", command, location: "", locationLabel: "", expiresAtMs };
   }
 
-  /** The open count as it would close now. */
-  private async countSummary(): Promise<CountSummary> {
-    const session = this.mode?.count;
-    if (!session || !this.mode) throw new Error("no cycle count is open");
+  /** A count as it would close now. */
+  private async countSummary(mode: Mode): Promise<CountSummary> {
+    if (!mode.count) throw new Error("no cycle count is open");
     return summarizeCount({
-      place: this.mode.location,
+      place: mode.location,
       rows: (await this.getStatus()).rows,
-      seenItemIds: session.seen,
-      placedBefore: session.placedBefore,
-      unknownValues: session.unknown,
+      seenItemIds: mode.count.seen,
+      placedBefore: mode.count.placedBefore,
+      unknownValues: mode.count.unknown,
     });
   }
 
-  /** The summary of the open count, for a "Finish count" button. Null when none is open. */
+  /** The summary of the keyboard station's open count, for a "Finish count" button. Null when none is open. */
   async pendingCount(): Promise<CountSummary | null> {
-    return this.mode?.count ? this.countSummary() : null;
+    const mode = this.keyboard.mode;
+    return mode?.count ? this.countSummary(mode) : null;
   }
 
   /**
-   * Close the open count: one `missing` row per item it did not find
-   * (core/cycleCount.ts), then the CMD-DONE row, in one append. The summary
-   * is recomputed here, so a scan that arrived after the preview counts.
+   * Close the keyboard station's open count: one `missing` row per item it did
+   * not find (core/cycleCount.ts), then the CMD-DONE row, in one append. The
+   * summary is recomputed here, so a scan that arrived after the preview
+   * counts.
+   *
+   * The count is taken off the station before the first await, so a second
+   * call (a double click) finds nothing open and writes nothing; if the write
+   * fails, the count is put back and can be committed again.
    */
   async commitCount(): Promise<CountSummary> {
-    const session = this.mode?.count;
-    if (!session || !this.mode) throw new Error("no cycle count is open");
-    const summary = await this.countSummary();
-    const rows = await this.store.appendEvents([
-      ...missingFields(summary, this.user, session.startedUtc),
-      {
-        event_type: "command", value: "CMD-DONE", user: this.user,
-        location_context: summary.place, command_context: "done",
-        notes: `${session.seen.size} counted; ${summary.missing.length} missing`,
-      },
-    ]);
-    await this.mirrorRows({ events: rows });
-    this.mode = null;
-    this.armed = null;
-    return summary;
+    const station = this.keyboard;
+    const mode = station.mode;
+    if (!mode?.count) throw new Error("no cycle count is open");
+    const session = mode.count;
+    station.mode = null;
+    try {
+      const summary = await this.countSummary(mode);
+      const rows = await this.store.appendEvents([
+        ...missingFields(summary, this.user, session.startedUtc),
+        {
+          event_type: "command", value: "CMD-DONE", user: this.user,
+          location_context: summary.place, command_context: "done",
+          notes: `${session.seen.size} counted; ${summary.missing.length} missing`,
+        },
+      ]);
+      await this.mirrorRows({ events: rows });
+      station.armed = null;
+      return summary;
+    } catch (e) {
+      if (station.mode === null) station.mode = mode;
+      throw e;
+    }
   }
 
   private promptFor(c: Classification, item: ItemRow | null, command: string): string {
@@ -669,11 +723,11 @@ export class LedgerService {
   }
 
   /** Append one item row and the lifecycle command beside it, then mirror both. */
+  /** The item row and the command that explains it, in one transaction, then mirrored. */
   private async appendItemChange(fields: ItemFields, command?: EventFields): Promise<ItemRow> {
-    const row = await this.store.appendItem(fields);
-    const events = command ? [await this.store.appendEvent(command)] : [];
-    await this.mirrorRows({ items: [row], events });
-    return row;
+    const { item, events } = await this.store.appendItemWithEvents(fields, command ? [command] : []);
+    await this.mirrorRows({ items: [item], events });
+    return item;
   }
 
   /**
@@ -1111,30 +1165,54 @@ export class LedgerService {
 
   /**
    * Write whatever the live reader has decided since the last call: its
-   * observations as rows, and handheld trigger pulls through the scan grammar
-   * (so an armed shelf places them). Acknowledged only after the rows are in
-   * the store; a page closed halfway leaves the rest for the next call.
+   * observations as rows, and handheld trigger pulls through the scan grammar,
+   * each in its handheld's own station.
+   *
+   * The outbox delivers at least once (a crash can fall between writing the
+   * rows and the acknowledgement). Each write records the outbox id it carried
+   * in the same transaction as its rows, and anything at or below the recorded
+   * id is skipped, so a redelivery writes nothing twice. Only one take runs at
+   * a time, whoever asks.
    */
-  async takeReaderInput(): Promise<{ observations: number; scans: number; refused: string[] }> {
+  takeReaderInput(): Promise<{ observations: number; scans: number; refused: string[] }> {
+    if (!this.taking) {
+      this.taking = this.takeOnce().finally(() => { this.taking = null; });
+    }
+    return this.taking;
+  }
+
+  private async takeOnce(): Promise<{ observations: number; scans: number; refused: string[] }> {
     const out = { observations: 0, scans: 0, refused: [] as string[] };
     if (!this.reader || !this.user) return out;
     const input = await this.reader.take();
     if (!input.length) return out;
-    const observations = input.flatMap((i) => (i.kind === "observation" ? [i.fields] : []));
-    if (observations.length) {
-      const rows = await this.store.appendEvents(observations);
+    const done = await this.store.delivered(READER_OUTBOX_CHANNEL);
+    const fresh = input.filter((i) => i.id > done);
+
+    // Observations in runs, each run one transaction with its last id.
+    let run: { id: number; fields: EventFields }[] = [];
+    const flush = async () => {
+      if (!run.length) return;
+      const rows = await this.store.appendEvents(run.map((r) => r.fields), { channel: READER_OUTBOX_CHANNEL, id: run[run.length - 1].id });
       await this.mirrorRows({ events: rows });
-      out.observations = rows.length;
-    }
-    for (const i of input) {
-      if (i.kind !== "scan") continue;
+      out.observations += rows.length;
+      run = [];
+    };
+    for (const i of fresh) {
+      if (i.kind === "observation") { run.push({ id: i.id, fields: i.fields }); continue; }
+      await flush();
+      const delivery = { channel: READER_OUTBOX_CHANNEL, id: i.id };
       try {
-        await this.scan(i.value, { handheld: i.handheld });
+        await this.scan(i.value, { handheld: i.handheld, source: i.handheld.reader_id || HANDHELD_DEFAULT_SOURCE, delivery });
         out.scans++;
       } catch (e) {
+        // Refused (a bad field, an empty code): nothing was written, and it
+        // must not be offered again either.
+        await this.store.markDelivered(delivery);
         out.refused.push(`${i.value}: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
+    await flush();
     await this.reader.ack(input[input.length - 1].id);
     return out;
   }
@@ -1185,8 +1263,8 @@ export class LedgerService {
 
   // -- persistence plumbing ------------------------------------------------
 
-  private async appendAndMirror(input: Parameters<LedgerStore["appendEvent"]>[0]): Promise<EventRow> {
-    const row = await this.store.appendEvent(input);
+  private async appendAndMirror(input: NewEvent, delivery?: Delivery): Promise<EventRow> {
+    const row = await this.store.appendEvent(input, delivery);
     await this.mirrorRows({ events: [row] });
     return row;
   }

@@ -246,7 +246,7 @@ describe("live reader input", () => {
     const { service, store } = await station({ reader });
     reader.queue.push(
       { id: 1, kind: "observation", fields: { event_type: "observation", value: "A02A061028A202123A020401", location_context: "LOC-ZONE-A", reader_id: "impinj-r700-lab01", antenna_id: "1", notes: "appeared" } },
-      { id: 2, kind: "scan", value: "LOC-BACK-A1", handheld: {} },
+      { id: 2, kind: "scan", value: "LOC-BACK-A1", handheld: { reader_id: "unitech-rp902-01" } },
       { id: 3, kind: "scan", value: "E28011700000020F1AD9C0A1", handheld: { reader_id: "unitech-rp902-01", read_count: 3 } },
       { id: 4, kind: "scan", value: "E28011700000020F1AD9C0A1", handheld: { avg_rssi_dbm: 9 } },
     );
@@ -268,5 +268,84 @@ describe("live reader input", () => {
     reader.queue.push({ id: 1, kind: "scan", value: "LOC-BACK-A1", handheld: {} });
     expect(await service.takeReaderInput()).toMatchObject({ observations: 0, scans: 0 });
     expect(reader.acked).toBe(0);
+  });
+});
+
+describe("review findings 3, 7, 8 and 11", () => {
+  /** An outbox that delivers at least once: its ack can fail, as a crash between write and ack would. */
+  class FlakyReader implements ReaderChannel {
+    queue: ReaderInput[] = [];
+    acked = 0;
+    failAcks = 0;
+    async status(): Promise<ReaderStatus> { throw new Error("not used"); }
+    async take() { return this.queue.filter((i) => i.id > this.acked); }
+    async ack(id: number) {
+      if (this.failAcks > 0) { this.failAcks--; throw new Error("crashed before the acknowledgement"); }
+      this.acked = id;
+    }
+    async configure(): Promise<ReaderStatus> { throw new Error("not used"); }
+    async pushKey() { return "k"; }
+  }
+  const obs = (id: number, notes = "appeared"): ReaderInput => ({
+    id, kind: "observation",
+    fields: { event_type: "observation", value: "A02A061028A202123A020401", location_context: "LOC-ZONE-A", reader_id: "r", antenna_id: "1", notes, datetime_utc: "2026-12-06T08:59:00Z" },
+  });
+
+  it("8: a crash between writing the rows and the acknowledgement writes nothing twice", async () => {
+    const reader = new FlakyReader();
+    const { service, store } = await station({ reader });
+    reader.queue.push(obs(1), { id: 2, kind: "scan", value: "E28011700000020F1AD9C0A1", handheld: { reader_id: "rp902" } }, obs(3, "moved"));
+    reader.failAcks = 1;
+    await expect(service.takeReaderInput()).rejects.toThrow(/crashed/);
+    expect(await store.getEvents()).toHaveLength(3);
+    await service.takeReaderInput();                  // the same three are offered again
+    expect(await store.getEvents()).toHaveLength(3);
+    expect(reader.acked).toBe(3);
+  });
+
+  it("8: two takes at once (a user switch) run as one", async () => {
+    const reader = new FlakyReader();
+    const { service, store } = await station({ reader });
+    reader.queue.push(obs(1), obs(2, "moved"));
+    await Promise.all([service.takeReaderInput(), service.takeReaderInput()]);
+    expect(await store.getEvents()).toHaveLength(2);
+  });
+
+  it("7: an observation is stamped with its window's end, so an old import never outranks a newer scan", async () => {
+    const { service, store } = await station();
+    await service.addItem({ description: "Scope", epc: "E28011700000020F1AD9C0A1" });
+    await service.scan("LOC-BACK-A1");
+    await service.scan("E28011700000020F1AD9C0A1");    // placed at 09:00 today
+    const lines = ["Timestamp,EPC,TID,Antenna,RSSI"];
+    for (let s = 0; s < 6; s++) lines.push(`2026-12-01T10:00:0${s}Z,E28011700000020F1AD9C0A1,,3,-45`);
+    await service.importRfidBatch(lines.join("\n"), {});
+    const obsRow = (await store.getEvents()).find((e) => e.event_type === "observation")!;
+    expect(obsRow.datetime_utc).toBe(obsRow.window_end_utc);
+    expect(obsRow.datetime_utc < "2026-12-06").toBe(true);
+    const row = (await service.getStatus()).rows[0];
+    expect(row.status).toBe("on-shelf-LOC-BACK-A1");
+    expect(row.confidence).toBe("disputed");        // the reader disagrees; the newer place is what is shown
+  });
+
+  it("3: committing a count twice at once writes its missing rows once", async () => {
+    const { service, store } = await station();
+    await service.addItem({ description: "A", serial_number: "T-0001" });
+    await service.addItem({ description: "B", serial_number: "T-0002" });
+    for (const c of ["LOC-BACK-A1", "T-0001", "LOC-BACK-A1", "T-0002", "LOC-BACK-A1", "CMD-CYCLE-COUNT", "T-0001"]) await service.scan(c);
+    const results = await Promise.allSettled([service.commitCount(), service.commitCount()]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect((await store.getEvents()).filter((e) => e.command_context === "missing")).toHaveLength(1);
+    expect((await store.getEvents()).filter((e) => e.command_context === "done")).toHaveLength(1);
+  });
+
+  it("11: a handheld's scans arm and count in their own station, never the keyboard's", async () => {
+    const reader = new FlakyReader();
+    const { service, store } = await station({ reader });
+    await service.addItem({ description: "Scope", epc: "E28011700000020F1AD9C0A1" });
+    await service.scan("LOC-BACK-A1");                // armed at the bench
+    reader.queue.push({ id: 1, kind: "scan", value: "E28011700000020F1AD9C0A1", handheld: { reader_id: "rp902-across-the-room" } });
+    await service.takeReaderInput();
+    expect((await store.getEvents()).at(-1)).toMatchObject({ event_type: "epc", command_context: "", location_context: "" });
+    expect(service.getArmed()?.location).toBe("LOC-BACK-A1");
   });
 });
