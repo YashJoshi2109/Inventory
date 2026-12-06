@@ -238,6 +238,10 @@ export function observationFields(obs: Observation, opts: { user?: string; notes
   return {
     event_type: "observation",
     value: obs.epc,
+    // When it happened: the end of the window that decided it. A row written
+    // later (an import, an outbox drained after a restart) must not outrank a
+    // newer scan in the deterministic order.
+    datetime_utc: isoUtc(obs.windowEndMs),
     user: opts.user ?? "",
     location_context: obs.zone,
     command_context: "",
