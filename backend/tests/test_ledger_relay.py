@@ -229,6 +229,20 @@ async def test_only_the_owner_revokes(client, sync_engine):
     assert (await client.delete("/api/v1/ledger/devices/INVA1", headers=auth(ben))).status_code == 403
 
 
+@pytest.mark.asyncio
+async def test_a_device_revokes_its_own_token_and_no_other(client, sync_engine):
+    ana = make_user(sync_engine, "ana")
+    mine = await register(client, ana, "INVA1")
+    other = await register(client, ana, "INVB2")
+    assert (await client.delete("/api/v1/ledger/devices/INVB2", headers=auth(mine))).status_code == 403
+    assert (await client.get("/api/v1/ledger/devices/me", headers=auth(other))).status_code == 200
+    assert (await client.delete("/api/v1/ledger/devices/INVA1", headers=auth(mine))).status_code == 204
+    assert (await client.get("/api/v1/ledger/devices/me", headers=auth(mine))).status_code == 401
+    with sync_engine.connect() as conn:
+        revoked = conn.execute(text("SELECT revoked_at FROM ledger_devices WHERE device_id='INVA1'")).scalar_one()
+    assert revoked is not None
+
+
 # -- push: own rows only, append-only, dedupe -----------------------------------
 
 @pytest.mark.asyncio
