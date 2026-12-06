@@ -54,7 +54,7 @@ everyone else's. It is a mirror, never an authority -- it stores rows verbatim, 
 `event_id`, never updates or deletes a row, and computes no status. Devices authenticate with
 a per-device token (`ldt_...`, stored hashed) that a signed-in user obtains once with
 `POST /ledger/devices`; a JWT can read and register but cannot push. Tables: `ledger_devices`
-and `ledger_rows` (migration `013_ledger_relay`, additive). Code in
+and `ledger_rows` (migration `015_ledger_relay`, additive). Code in
 `app/api/v1/ledger_relay.py` and `app/models/ledger.py`; the full design is in
 [`../ledger/docs/MOBILE_PWA.md`](../ledger/docs/MOBILE_PWA.md).
 

@@ -76,7 +76,7 @@ changed byte in any file is a new cache, and activation deletes every older one.
 The relay is a mirror of rows. It computes no status; every device computes status from rows
 with `ledger/core`, the same code that runs offline.
 
-### Schema (migration `013_ledger_relay`, additive only)
+### Schema (migration `015_ledger_relay`, additive only)
 
 | Table | Columns | Notes |
 |---|---|---|
@@ -84,9 +84,9 @@ with `ledger/core`, the same code that runs offline.
 | `ledger_rows` | `id` (bigint, the pull cursor), `event_id` (unique), `device_id` (FK), `kind` (`items` or `log`), `row_json` (the row, canonical JSON), `received_at` | insert-only |
 
 The downgrade drops exactly these two tables. `backend/tests/test_ledger_relay.py` runs the
-upgrade and downgrade on PostgreSQL and checks nothing else changed. A fresh database cannot
-run the alembic chain from `001` (an older revision drops a constraint by a name that only the
-original database had); that is a pre-existing problem this migration neither causes nor fixes.
+upgrade and downgrade on PostgreSQL and checks nothing else changed. The migration follows
+`013_ledger_envelope` and `014_item_ledger_id`, so alembic has a single head, and CI replays the
+whole chain from an empty database, downgrades to `012` and upgrades again on every pull request.
 
 ### Endpoints
 
@@ -180,7 +180,7 @@ Nothing in the relay or the client assumed a browser, so this was wiring, not a 
 | Command | What it proves |
 |---|---|
 | `npm test` (in `ledger/`) | includes `core/__tests__/cloudSync.test.ts` (planning) and `service/__tests__/cloudSync.test.ts` (two phones through an in-memory twin of the relay: offline scans converge, the place/take is queued on both, paging, honest "last synced", a revoked token) |
-| `python -m pytest tests/test_ledger_relay.py` (in `backend/`, with `LEDGER_TEST_DATABASE_URL`) | the relay on PostgreSQL: append-only, wrong device refused, dedupe and collisions, cursor paging, tokens hashed, rotated and revoked, 413 and 429, migration 013 reversible |
+| `python -m pytest tests/test_ledger_relay.py` (in `backend/`, with `LEDGER_TEST_DATABASE_URL`) | the relay on PostgreSQL: append-only, wrong device refused, dedupe and collisions, cursor paging, tokens hashed, rotated and revoked, 413 and 429, migration 015 reversible |
 | `npm run build:pwa && npm run test:e2e:pwa` (in `ledger/`) | a real backend and PostgreSQL, the build served as Vercel serves it (`scripts/serve-pwa.mjs`): the manifest and icons, an airplane-mode reload, the install prompt and iOS steps, every screen at 390x844, 844x390, 820x1180 and 1180x820 (no sideways scroll, every control at least 44 px, axe WCAG 2.1 AA clean), and two phones going offline, scanning, reconnecting, converging and queuing the conflict on both |
 
 `playwright.pwa.config.ts` lists the environment it needs (a PostgreSQL whose database name
