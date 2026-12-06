@@ -22,6 +22,7 @@ import { DexieRawArchive, LocalRfidSettings } from "../store/rfid.ts";
 import { DexiePhotoStore } from "../store/photos.ts";
 import { installNetGuard } from "../bridge/netGuard.ts";
 import { CloudSync } from "../service/cloudSync.ts";
+import { NoAdminOnThisDevice } from "../service/pin.ts";
 import type { BootstrapReport } from "../service/types.ts";
 import { registerOfflineShell, requestPersistence, type Persistence } from "./pwa.ts";
 
@@ -117,7 +118,7 @@ async function bootPhone(): Promise<BootedApp> {
   const store = new DexieLedgerStore({ deviceId });
   const cloud = new CloudSync({ baseUrl: __LEDGER_CLOUD_API__, deviceId });
   const service = new LedgerService({
-    store, config: DEFAULT_CONFIG, cloud,
+    store, config: DEFAULT_CONFIG, cloud, pin: new NoAdminOnThisDevice(),
     rawArchive: new DexieRawArchive(deviceId), rfidSettings: new LocalRfidSettings(),
     photos: new DexiePhotoStore(deviceId),
   });

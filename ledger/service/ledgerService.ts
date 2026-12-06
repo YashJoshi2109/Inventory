@@ -38,7 +38,7 @@ import { DEFAULT_RFID_TUNING, validateAntennaMap, validateTuning } from "../core
 import { parseBatch, planBatch, type BatchPlan, type BatchProblem } from "../core/rfidImport.ts";
 import { movementSummary } from "../core/history.ts";
 import { MemoryRawArchive, MemoryRfidSettings } from "../store/rfid.ts";
-import { LocalPinVerifier, type PinVerifier } from "./pin.ts";
+import { LocalPinVerifier, NoAdminOnThisDevice, type PinVerifier } from "./pin.ts";
 import {
   COMMAND_IDLE_SECONDS, canonicalLocationCode, commandFor, mergeLocationCatalog,
   type CommandVerb, type LocationCatalog,
@@ -756,6 +756,9 @@ export class LedgerService {
     }
     return false;
   }
+
+  /** False on a device that never holds the admin PIN (the phone): the UI says where to go instead. */
+  adminPossibleHere(): boolean { return !(this.pinVerifier instanceof NoAdminOnThisDevice); }
 
   lockAdmin(): void { this.adminUntilMs = 0; }
   isAdminUnlocked(): boolean { return this.adminUntilMs > this.nowMs(); }

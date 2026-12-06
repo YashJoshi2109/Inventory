@@ -6,7 +6,7 @@ import { ItemDraftError, type LedgerService } from "../../service/ledgerService.
 import type { FieldError, ItemField, ItemHistory, HistoryEntry, StatusRow } from "../../service/types.ts";
 import { itemIdentifiers } from "../../service/codes.ts";
 import { Code128Svg, QrSvg } from "./codes/Symbols.tsx";
-import { AdminPinField, FormError, errorText } from "./AdminPin.tsx";
+import { AdminElsewhere, AdminPinField, FormError, errorText } from "./AdminPin.tsx";
 
 const CONFIDENCE_VARIANT = { high: "success", medium: "info", low: "warning", disputed: "danger" } as const;
 
@@ -87,7 +87,7 @@ export function ItemDetail({ service, itemId, row, version, onBack, onChanged }:
         subtitle={retired
           ? "Retired. Kept in the ledger and shown here; restore it to use it again."
           : `${master?.category || "No category"} · ${row?.status_label ?? "never seen"}`}
-        actions={master && mode === "view" ? (
+        actions={master && mode === "view" && service.adminPossibleHere() ? (
           <>
             {!retired && (
               <Button size="touch" variant="secondary" onClick={() => setMode("edit")} leftIcon={<Pencil size={16} aria-hidden="true" />}>
@@ -101,6 +101,7 @@ export function ItemDetail({ service, itemId, row, version, onBack, onChanged }:
         ) : undefined}
       />
 
+      {master && !service.adminPossibleHere() && <AdminElsewhere what="Editing, retiring and restoring an item are done" />}
       {master && mode === "edit" && (
         <EditForm service={service} itemId={itemId} initial={master} onDone={(changed) => { setMode("view"); if (changed) onChanged(); }} />
       )}

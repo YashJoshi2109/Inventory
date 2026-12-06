@@ -157,7 +157,7 @@ export function MovementPanel({ service, version, switcher, onChanged }: {
 
       <ImportCard service={service} zones={Object.keys(service.config.locations)} onChanged={onChanged} />
 
-      {settings && <SettingsCard service={service} settings={settings} reader={reader} onSaved={(s) => { setSettings(s); onChanged(); }} />}
+      {settings && service.adminPossibleHere() && <SettingsCard service={service} settings={settings} reader={reader} onSaved={(s) => { setSettings(s); onChanged(); }} />}
     </Page>
   );
 }

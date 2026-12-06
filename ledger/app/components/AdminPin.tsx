@@ -51,6 +51,16 @@ export function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** Said where admin changes cannot be made at all (the phone), instead of offering a PIN box that can never work. */
+export function AdminElsewhere({ what }: { what: string }) {
+  return (
+    <p className="rounded-2xl p-3 text-sm" data-testid="admin-elsewhere"
+       style={{ background: "rgba(var(--accent-rgb), 0.07)", border: "1px solid rgba(var(--accent-rgb), 0.3)", color: "var(--text-primary)" }}>
+      {what} on a lab laptop: the admin PIN is kept there, never on a phone. Everything else here works offline.
+    </p>
+  );
+}
+
 /** The error panel every form here uses: announced, and coloured as an error in both themes. */
 export function FormError({ message }: { message: string | null }) {
   if (!message) return null;

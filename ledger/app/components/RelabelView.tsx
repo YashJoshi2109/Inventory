@@ -4,7 +4,7 @@ import { ArrowDown, Tags } from "lucide-react";
 import { Button, Card, SectionTitle } from "@sear/ui";
 import type { LedgerService } from "../../service/ledgerService.ts";
 import type { RelabelPlan } from "../../service/types.ts";
-import { AdminPinField, FormError, errorText } from "./AdminPin.tsx";
+import { AdminElsewhere, AdminPinField, FormError, errorText } from "./AdminPin.tsx";
 
 /**
  * Give an item its permanent tag (requirements gap 11), at the bench with the
@@ -51,6 +51,10 @@ export function RelabelView({ service, onChanged, onOpenItem }: {
       onChanged();
       fromRef.current?.focus();
     } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
+  }
+
+  if (!service.adminPossibleHere()) {
+    return <Card className="p-4 sm:p-6 max-w-2xl"><AdminElsewhere what="Relabelling is a revise, so it is done" /></Card>;
   }
 
   const box = { minHeight: 52, background: "var(--bg-input)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" };

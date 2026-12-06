@@ -43,6 +43,20 @@ export const webCryptoKdf: { pbkdf2: Pbkdf2Sha256; sha256: Sha256 } = {
 export const UNSET_MESSAGE =
   "no admin PIN is set in config.ini; admin actions are blocked until one is (run the program with --set-admin-pin)";
 
+/**
+ * The phone build: there is no config.ini, and the admin PIN never leaves a
+ * laptop's (docs/MOBILE_PWA.md). Admin actions are refused with the reason,
+ * so the person knows to make them at the station rather than retry a PIN.
+ */
+export const PHONE_UNSET_MESSAGE =
+  "admin changes (revise, retire, relabel, RFID settings) are made on a lab laptop: the admin PIN is never kept on a phone";
+
+export class NoAdminOnThisDevice implements PinVerifier {
+  async verify(): Promise<PinVerdict> {
+    return { ok: false, reason: "unset", message: PHONE_UNSET_MESSAGE };
+  }
+}
+
 export class LocalPinVerifier implements PinVerifier {
   private attempts: PinAttempts = NO_PIN_ATTEMPTS;
 
