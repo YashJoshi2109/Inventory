@@ -1,9 +1,9 @@
 # The cloud app as a ledger device (plan Phase 5)
 
-**Status, 2026-12-06:** built and tested (pytest on PostgreSQL, vitest, Playwright against a
-local backend seeded from a fixture), rehearsed on a restored copy of production. Not deployed:
-it goes live when the pull request is merged, and publishes nothing until an admin runs the
-backfill.
+**Status, 2026-12-06:** cloud -> ledger is deployed and backfilled (59 rows). Two-way sync
+(migration 018: quantities per shelf to the devices, device rows into Postgres) is built and
+tested (pytest on PostgreSQL, vitest, Playwright against a local backend seeded from a fixture)
+and rehearsed on a restored copy of production; it ships switched off.
 
 ## The problem
 
@@ -140,20 +140,148 @@ user saves in the cloud ──► items / item_barcodes / inventory_events
   every opening balance, then delivers. It is idempotent: a second run enqueues and publishes
   nothing, and the relay's bytes do not change.
 
-## The other direction (Phase 5, read-only)
+## Two-way sync: ledger rows into Postgres (migration 018)
+
+Since migration 017 the cloud publishes its writes; since 018 it can also apply what the
+other devices publish. Off by default. Dr. Jones's rules hold throughout (manual §1, §3, §4;
+team instructions §4, §6, §8): every writer is a device that appends only its own rows; the
+cloud's Postgres is one device's view, not the system of record; conflicts go to a queue and are
+never settled by picking a winner; corrections are new rows.
+
+```
+phone / laptop ──push──► ledger_rows ──► ledger_ingest (backend/app/services/ledger_ingest.py)
+                                           │ classify ─► plan ─► write, all pure (ledger_mapping.py)
+                                           ├─ applied: inventory_events (the row's own envelope)
+                                           │           + stock_levels ──trigger──► stock row ──► relay
+                                           └─ held:    ledger_review ("Needs review" on the Ledger page)
+```
+
+### The switch
+
+`ledger_settings.ingest_mode`: `off` | `dry_run` | `on`, set by an admin from the top bar (the
+phone's More sheet on a phone) or `PUT /api/v1/ledger/cloud/ingest`, written to `audit_logs`
+with before and after. `LEDGER_INGEST_ENABLED` is the default until an admin first sets it
+(`false` | `dry_run` | `true`) and a hard kill: `force-off` keeps it off whatever the switch
+says, and the switch refuses to turn on (409).
+
+- **off**: rows are stored and shown on the Ledger page; Postgres is untouched.
+- **dry_run**: every push runs the ingester inside a savepoint, records the report
+  ("would apply 3, hold 1", with one line per change) and rolls everything back.
+- **on**: every push applies new rows, and every pull applies anything not yet applied before
+  it answers, so a phone sees the result in the same round trip. Cloud Run throttles CPU between
+  requests, so there is no background worker; an admin can also run it from the Ledger page
+  ("Apply new scans now", "Run a dry run now") or `POST /api/v1/ledger/cloud/ingest/run`.
+
+### Mapping: a device row to a cloud event
+
+The quantity is 1 per scan unless the row's notes carry `qty=N`. "Stock" below means the
+item's `stock_levels` at the moment the row is applied.
+
+| Device row | Cloud stock now | Cloud event (`source='ledger'`) | Otherwise held as |
+|---|---|---|---|
+| `place` (or a location with no command) on L | already on L | none (`noop`) | |
+| | nowhere | `STOCK_IN` qty to L | |
+| | on exactly one other shelf S | `TRANSFER` min(qty, S's units) S→L | |
+| | on several shelves, not L | | `ambiguous_shelf` |
+| `count` on L | some on L | `CYCLE_COUNT` qty at L, balances unchanged | `count_mismatch` when none on L |
+| `checkout` | one shelf S with ≥ qty (or the row's own L) | `STOCK_OUT` qty from S, `borrower` = the row's user | `insufficient_stock`, `ambiguous_shelf` |
+| `return` | | `STOCK_IN` qty to the row's L, else the shelf of the item's last `STOCK_OUT` | `no_shelf` |
+| `missing` on L | | never applied by itself | `missing` |
+| scan with no place and no command | | none (`skipped`: "seen") | |
+| `observation` (RFID), `location`, `command` | | none (`skipped`) | |
+| `correction void` of an applied row | | the inverse event (`STOCK_IN`↔`STOCK_OUT`, `TRANSFER` back), under the void's id | `reversal_blocked` when the units moved on |
+| `correction void` of a held row | | none; the held row becomes `voided` | |
+| `correction amend` of an applied placement | | one `TRANSFER` from the shelf it put units on to the amended one | `unsupported` for other kinds |
+| `correction amend` / `confirmation` of an unapplied scan | | the scan as corrected (core/corrections.ts `apply`), under the correction's id | as for that scan |
+| item `add` | id unknown, no label in use | new item: `ledger_item_id` = the device's id, `ledger_origin` = the device, its GTIN/serial/EPC as barcodes | `id_collision` (id used elsewhere), `possible_duplicate` (a label already on a cloud item) |
+| item `revise` / `retire` | | rename, recategorise, add labels; `is_active=false` | `unknown_item` |
+
+Before any of this: an unknown item (not a real cloud item: sandbox items are never matched) is
+`unknown_item`; an unknown location (no cloud shelf, no shelf ruling, no printed cloud label) is
+`unknown_location`; a retired cloud item is `retired_item`; a timestamp outside the contract is
+`malformed`. Rows held for an unknown item or shelf are retried on every run, so a later item
+registration or shelf ruling applies them.
+
+### Exactly once, and no echo
+
+- Every applied event carries the device row's `device_id`/`seq`/`event_id` (the envelope of
+  migration 013; its trigger keeps a supplied envelope). `inventory_events.event_id` is unique,
+  so a row cannot be applied twice, however often it is pushed or ingested.
+- `ledger_ingest` records each row's outcome under the same `event_id`; a row already recorded
+  is skipped. Runs take a transaction advisory lock, so two Cloud Run instances ingesting at
+  once take turns (tested with four concurrent runs). Each row runs in its own savepoint: a
+  failure is logged with the row's id and held for review with its cause, and the rest go on.
+- Nothing the ingester writes returns to the relay as a cloud row. It runs with
+  `ledger.ingesting = on`, and the outbox triggers enqueue nothing while that is set; besides,
+  the event trigger never enqueues an event whose `source` starts with `ledger` or whose envelope
+  another device minted, the backfill skips them, and the cloud never publishes an `add` for an
+  item with a `ledger_origin`. Only the resulting stock row is published: it says what the cloud
+  now holds, not what the device did.
+
+### Conflicts
+
+The ambiguity window of the status algorithm (`opposed`, 10 s, `LEDGER_AMBIGUITY_SECONDS`) is
+ported rule for rule. A row that contradicts another device's claim on the same item inside the
+window — a phone's, a laptop's, or one the cloud published itself — is held, and an applied
+rival stays applied and joins the same review. A cloud write that lands after a device row it
+contradicts is caught the same way on the next run. As on the devices, a later unambiguous claim
+outside the window settles the conflict.
+
+Resolution (`POST /ledger/cloud/review/{id}/resolve` with the event to keep, or the Ledger page)
+appends a `correction void` row from the cloud device for every other event, undoes what was
+applied of them newest first (so a device that moved an item twice gives the units back in
+order), and applies the kept one if it was held. If any undo is impossible the whole resolution
+is refused and nothing changes. Every device drops the voided rows at its next sync, so all of
+them, and the cloud, converge. Other reviews are retried, left unapplied, or voided on every
+device.
+
+### Quantities to the devices: stock rows
+
+The ledger contract tracks where an item is, not how many. The cloud publishes its counts as
+rows the status algorithm does not read, so single-location status is unchanged:
+
+| Column | Value |
+|---|---|
+| `event_type` | `command` (skipped by the status algorithm here and in the Python reference) |
+| `command_context` | `stock` |
+| `value` | the item's ledger id |
+| `notes` | `on_hand=LOC-A1:3\|LOC-B2:1; total=4; unit=pcs` — every shelf with a non-zero balance |
+| `user`, `datetime_utc` | `cloud-app`; the latest stock change it reflects, never earlier than the item's previous stock row |
+
+Each row states the whole balance, never a change, so the latest one is the balance and a missed
+or repeated row cannot drift a count. A trigger on `stock_levels` owes one per changed item,
+whatever wrote it (an event, an import, a direct edit); ten moves in one request owe one row; an
+unchanged balance publishes nothing. `ledger/core/stock.ts` reads them; the phone and desktop
+show "3 × LOC-F1" beside the status, and "not counted" for an item with no stock row. No contract
+column changed; `stock` is a new `command_context` value, flagged for Dr. Jones.
+
+### Re-sync check and whereabouts
+
+`GET /api/v1/ledger/cloud/resync-check` (admin; the Ledger page; `scripts/ledger_backfill.py
+resync`) compares every real cloud item, as the publisher would describe it now (description,
+category, GTIN, serial, EPC, retired, balance per shelf), with what a device that pulled the
+whole relay derives (latest item row; latest stock row, voided rows excluded), and lists every
+difference. `GET /api/v1/ledger/whereabouts?item_ids=…` gives the cloud's Inventory and item
+pages each item's latest ledger whereabouts claim (any device, the cloud included, voided rows
+excluded), its ledger balance, and whether a conflict is open. It is the newest claim, not the
+full status blend each device derives; the pages say "In the ledger".
+
+Coverage of the cloud's write paths (each tested in `tests/test_ledger_ingest.py`): stock in,
+stock out, transfer, adjustment, cycle count and import (event + stock rows); a direct
+`stock_levels` edit (stock row); item create, rename, recategorise, deactivate, delete (item
+rows); barcode add/remove (revise); category rename (revise of each item in it).
+
+## The other direction, read-only views
 
 - `GET /api/v1/ledger/activity` — rows from phones and laptops (not the cloud's own), newest
   first, each matched to a cloud item by ledger id or barcode (any GTIN length). With `item_id`,
   that item's rows and its latest whereabouts scan.
-- Cloud app: **Ledger** page (activity + shelf mapping) and an **In the offline ledger** card on
-  each item.
-- Nothing changes Postgres stock. Two-way reconciliation (a ledger scan moving cloud stock) is
-  not built: the ledger tracks whereabouts, the cloud tracks quantities, and turning one into the
-  other needs rules nobody has agreed. The conflict queue, which is derived on each device, still
-  covers cloud + phone + desktop (a phone placement contradicting a cloud move inside the window is
-  queued; `service/__tests__/cloudInventory.test.ts`).
+- Cloud app: **Ledger** page (activity, and for admins two-way sync, the review list, the re-sync
+  check; shelf mapping) and an **In the offline ledger** card on each item.
 
 ## Production rollout
+
+### Migration 017 and the backfill (done 2026-12-06)
 
 1. **Before merging:** the lab rules on which cloud shelves (A1…G3) are printed ledger places, or
    decides they stay `LOC-<code>`. Rulings can be entered after deploy but before step 4.
@@ -177,6 +305,32 @@ user saves in the cloud ──► items / item_barcodes / inventory_events
    `ledger_rows` as it is. A wrong published row is corrected with a ledger correction row, never
    by editing the relay.
 
+### Migration 018: two-way sync
+
+1. **Merge.** `alembic upgrade head` runs 018: three new tables, one nullable column, one new
+   trigger and new trigger bodies, five indexes; no existing row changes. Ingest stays **off**
+   (`LEDGER_INGEST_ENABLED` unset means `false`). From then on every stock change owes a stock row.
+2. **Publish the balances**, once: run the backfill again (same command as above). Expected on
+   today's data: `enqueued_stock: 18`, `published: 18` (one stock row per real item), everything
+   else 0. Phones show "N × shelf" after their next sync.
+3. **Re-sync check:** `scripts/ledger_backfill.py resync` or the Ledger page → `in_sync: true`,
+   0 differences across 18 items.
+4. **Dry run:** switch it to **Dry run** in the top bar (or `scripts/ledger_backfill.py dry-run`).
+   Each phone sync now records what it *would* change; read it under "Last dry run" on the Ledger
+   page and resolve anything held before going further.
+5. **Enable:** switch to **On** (it asks first). From the next phone or desktop sync, scans move
+   cloud stock; anything the cloud cannot decide waits under **Needs review**.
+6. **Roll back:**
+   - *Stop applying, keep everything:* switch to **Off**, or set `LEDGER_INGEST_ENABLED=force-off`
+     on the Cloud Run service (it overrides the switch). Events already applied stay; each is
+     an ordinary inventory event with `source='ledger'` and the device's `event_id`, so they can be
+     listed (`SELECT … FROM inventory_events WHERE source LIKE 'ledger%'`) and corrected as any
+     event is, with a void row from a device or an adjustment in the cloud.
+   - *Remove the code:* revert the merge, then `alembic downgrade 017_ledger_outbox`. It restores
+     017's trigger functions, drops the stock trigger, the three tables, the column and the
+     indexes, and deletes unpublished outbox debts of the new kinds. Published stock rows stay in
+     the relay (it never deletes) and are ignored by a device without `core/stock.ts`.
+
 ## Rehearsal on production's data (2026-12-06)
 
 Restored `prod-public-premerge20-20261206T024227Z.dump` into a throwaway local PostgreSQL 17,
@@ -193,7 +347,24 @@ relay rows through `ledger/core` as a fresh phone would and compared with `stock
 | identifiers | 18 serials, 0 GTINs, 0 EPCs; 5 second labels unrepresented; 0 cloud EPCs withheld |
 | derived status vs stock | 17 on a shelf that holds the item's stock (7 of them on one of several shelves), 1 with no stock and no claim; 0 disagreements; 0 conflicts |
 
-The database was dropped afterwards; only counts were kept.
+Two-way sync, on `prod-public-premerge24-20261206T115117Z.dump` (same procedure, PostgreSQL 17,
+`016_barcode_qr_image` → `017` → `018`):
+
+| | |
+|---|---|
+| backfill, first run | 77 rows: 18 item, 26 event, 15 opening balance, 18 stock; 0 failed |
+| backfill, second run | 0 enqueued except 18 stock debts, all found unchanged; 0 published |
+| re-sync check | 18 real items, 18 ledger items, **0 differences**, 0 pending, 0 stuck |
+| ingest dry run, real device rows | 0 (the copy's relay holds no device rows yet) |
+| ingest dry run, 6 synthetic rows from a rehearsal device naming real items | 1 would apply, 4 held (2 ambiguous shelf, 1 unknown item, 1 unknown location), 1 skipped (seen); afterwards 0 reviews, 0 records, 0 events: the dry run left nothing |
+
+Every new query path uses an index on that copy (`EXPLAIN`, sequential scans disabled):
+`pk_ledger_rows` (work waiting), `ix_item_barcodes_value_upper` and `uq_items_ledger_item_id`
+(finding an item), `ix_ledger_rows_value_upper` and `ix_ledger_rows_corrections` (whereabouts),
+`ix_ledger_ingest_item_time` and `ix_ledger_outbox_source` (the ambiguity window),
+`ix_ledger_ingest_target` (corrections that arrived first), `ix_stock_levels_item_location`.
+
+The databases were dropped afterwards; only counts were kept.
 
 ## Follow-ups
 
@@ -201,7 +372,11 @@ The database was dropped afterwards; only counts were kept.
   digit runs: not a GTIN and not a valid EPC. They work as serials, but the lab should relabel.
 - **Fix the cloud SGTIN-96 encoder** (partition 5 is a 24-bit prefix / 20-bit item reference),
   with test vectors shared with `ledger/core/epc.ts`; then stop withholding its EPCs.
-- **Shelf rulings** (`ledger_location_map`) need a decision from the lab.
-- An item spread over several shelves shows one (the latest placement); the ledger has no
-  multi-shelf status. A question for Dr. Jones.
-- Two-way reconciliation of stock from ledger scans (see above).
+- **Shelf rulings** (`ledger_location_map`) need a decision from the lab; until then every
+  printed-label scan (`LOC-BACK-A1`…) is held as an unknown location.
+- **Second labels.** 5 real items carry a second label the item master has no column for; the
+  ledger cannot find an item by it. Needs a contract addition (Dr. Jones).
+- **`stock` command rows** are a new `command_context` value (no column changed); Dr. Jones to
+  confirm, and the Python reference to read them if the desktop baseline should show counts.
+- An item spread over several shelves still shows one place (the latest placement); quantities
+  per shelf now sit beside it.

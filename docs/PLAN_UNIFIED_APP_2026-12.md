@@ -77,8 +77,13 @@ evidence before merge.
    *Cloud writes as ledger rows are built (`feat/cloud-ledger-bridge`, Dec 2026): the cloud app is
    a ledger device that publishes its real items, events and opening balances to the relay through
    a trigger-filled outbox, phones and laptops load the lab's inventory from it, and the cloud app
-   shows phone and laptop scans read-only (Ledger page, item card). Two-way stock reconciliation
-   is not built. Design, mapping and rollout: `docs/LEDGER_CLOUD_BRIDGE.md`.*
+   shows phone and laptop scans read-only (Ledger page, item card). Design, mapping and rollout:
+   `docs/LEDGER_CLOUD_BRIDGE.md`.*
+   *Two-way sync is built (`feat/two-way-inventory-sync`, Dec 2026, migration 018, off by
+   default): the cloud publishes quantities per shelf as stock rows the status algorithm skips,
+   and applies other devices' rows to Postgres exactly once, holding conflicts and anything it
+   cannot decide on a review list whose resolutions append void rows for every device. An admin
+   switches it Off / Dry run / On from the top bar.*
 6. **Dr. Jones's baseline restyled to match** — blocked until the account has push access to
    `sear-labs/raid-ledger-baseline`. The integration branch `integration/jones-acceptance`
    (331 tests green) is waiting there.

@@ -198,9 +198,11 @@ contains `e2e` or `test`, and a Python with `backend/requirements.txt`).
   (above). In the phone build, `boot.ts` still takes the desktop branch whenever
   `window.ledgerDesktop` exists, and the service worker is never registered on a
   non-http(s) origin or under the desktop program.
-- The cloud app publishes its own inventory to the relay and shows devices' scans read-only
-  (`docs/LEDGER_CLOUD_BRIDGE.md` in the repository root); it does not reconcile Postgres stock
-  from them.
+- The cloud app publishes its own inventory to the relay, including each item's quantity per
+  shelf as stock rows (`core/stock.ts`; Status and Items show "3 × LOC-F1"). With two-way sync
+  switched on by a cloud admin it also applies this phone's scans to its stock, holding conflicts
+  for review (`docs/LEDGER_CLOUD_BRIDGE.md` in the repository root). The Sync card says when rows
+  were last sent to and received from the cloud.
 - Restoring a phone's own rows from the relay after its IndexedDB is wiped is not built; the
   shortfall is reported instead (and `navigator.storage.persist()` is requested to make it
   unlikely).
