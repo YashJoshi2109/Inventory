@@ -275,6 +275,21 @@ jobs:
           path: frontend/screenshots-download/
           retention-days: 14
 
+      # The admin's two-way sync switch (top bar and the phone's More sheet)
+      # and the Ledger page's review tools, API mocked: who sees it, the
+      # confirmation before On, the keyboard, axe in light and dark.
+      - name: End-to-end, two-way sync switch
+        run: npm run test:e2e:sync
+        env:
+          SCREENSHOT_DIR: ${{ github.workspace }}/frontend/screenshots-sync
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: two-way-sync-screenshots
+          path: frontend/screenshots-sync/
+          retention-days: 14
+
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

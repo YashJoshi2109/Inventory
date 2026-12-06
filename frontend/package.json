@@ -10,6 +10,7 @@
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "test": "vitest run",
     "test:e2e:download": "playwright test -c playwright.download.config.ts",
+    "test:e2e:sync": "playwright test -c playwright.sync.config.ts",
     "smoketest": "playwright test e2e/smoke",
     "smoketest:api": "playwright test e2e/smoke/api.spec.ts",
     "smoketest:install": "playwright install chromium",
