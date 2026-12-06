@@ -180,7 +180,7 @@ test("Doherty: every scan gives feedback in under 400 ms", async ({ page }) => {
     timings.map((t) => `${t.ackMs.toFixed(0)}/${t.doneMs.toFixed(0)} (host ${t.hostMs.toFixed(0)})`).join("  "));
   for (const t of timings) {
     expect(t.ackMs, `${t.code}: "Recording…" painted`).toBeLessThan(BUDGETS.dohertyMs);
-    expect(t.doneMs, `${t.code}: outcome painted (host ${t.hostMs.toFixed(0)} ms of it)`).toBeLessThan(BUDGETS.dohertyMs);
+    expect(t.doneMs, `${t.code}: outcome painted (host ${t.hostMs.toFixed(0)} ms of it)`).toBeLessThan(BUDGETS.scanOutcomeMs);
   }
   expect(external).toEqual([]);
 });

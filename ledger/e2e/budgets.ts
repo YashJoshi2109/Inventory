@@ -26,8 +26,19 @@ const allow = (ms: number) => Math.round(ms * RUNNER_FACTOR);
 
 export const BUDGETS = {
   // -- requirements ------------------------------------------------------------
-  /** Doherty: from the scan's Enter to its feedback on screen, painted. */
+  /**
+   * Doherty: from the scan's Enter to its first feedback on screen, painted.
+   * That feedback is "Recording…" (or the outcome, when it is painted first),
+   * as ScanPanel documents: "the moment Enter is pressed the card switches
+   * to 'Recording…', and the outcome replaces it when the service answers".
+   */
   dohertyMs: 400,
+  /**
+   * From the scan's Enter to its outcome on screen, painted: the row is in
+   * IndexedDB and in the CSV beside the program. The desktop suite holds a
+   * wedge scan to the same 1 s ("places an item in under 1 s").
+   */
+  scanOutcomeMs: 1_000,
 
   // -- allowances --------------------------------------------------------------
   /** Playwright's per-test default. */
