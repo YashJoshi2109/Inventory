@@ -95,37 +95,75 @@ async function tab(page: Page, name: string) {
   await page.getByRole("button", { name, exact: true }).click();
 }
 
+interface ScanTiming {
+  code: string;
+  /** Enter to the first painted frame showing "Recording…". */
+  ackMs: number;
+  /** Enter to the first painted frame showing the outcome. */
+  doneMs: number;
+  /** Of doneMs, the time spent waiting for the host to write the CSV row. */
+  hostMs: number;
+}
+
 /**
- * Time a scan from inside the page: from the form submit that Enter triggers
- * to the moment the finished outcome is in the DOM. Measuring in the page
- * keeps Playwright's own round trips out of the number.
+ * Time one wedge scan from inside the page, with the User Timing API:
+ *
+ *   scan:input  the Enter keydown that submits the scan, marked in the capture
+ *               phase, before the app's own handler runs
+ *   scan:ack    the frame that first shows "Recording…" has been painted
+ *   scan:done   the frame that shows the outcome has been painted
+ *
+ * "Painted" is a requestAnimationFrame callback followed by a task posted
+ * from it, which runs once that frame has been handed to the compositor; so
+ * the figure includes React's commit, style, layout and paint, which is what
+ * a person waits for, and none of Playwright's own round trips. The host's
+ * share (the POST /api/mirror the outcome waits for) is reported beside it,
+ * so a slow scan says whether the page or the disk was slow.
  */
-async function timedScan(page: Page, code: string): Promise<{ ackMs: number; doneMs: number }> {
-  return page.evaluate(async (value) => {
-    const input = document.querySelector<HTMLInputElement>('input[aria-label="scan input"]')!;
-    const before = Number(document.querySelector("[data-scan-result]")?.getAttribute("data-scan-result") ?? 0);
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-    setter.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    const t0 = performance.now();
-    let ackMs = -1;
-    const done = new Promise<number>((resolve) => {
-      const check = () => {
-        if (ackMs < 0 && document.querySelector(`[data-scan-pending="${before + 1}"]`)) {
-          ackMs = performance.now() - t0;
-        }
-        if (document.querySelector(`[data-scan-result="${before + 1}"]`)) {
-          obs.disconnect();
-          resolve(performance.now() - t0);
-        }
-      };
-      const obs = new MutationObserver(check);
+async function timedScan(page: Page, code: string): Promise<ScanTiming> {
+  const box = page.getByLabel("scan input");
+  await box.fill(code);
+  await expect(box).toBeFocused();
+  await page.evaluate(() => {
+    const w = window as unknown as { __scanTiming: Promise<Omit<ScanTiming, "code">> };
+    const seq = Number(document.querySelector("[data-scan-result]")?.getAttribute("data-scan-result") ?? 0) + 1;
+    for (const m of ["scan:input", "scan:ack", "scan:done"]) performance.clearMarks(m);
+    const paintedThenMark = (name: string) => new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => { performance.mark(name); resolve(); };
+        channel.port2.postMessage(null);
+      });
+    });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Enter") return;
+      performance.mark("scan:input");
+      document.removeEventListener("keydown", onKey, { capture: true });
+    };
+    document.addEventListener("keydown", onKey, { capture: true });
+    w.__scanTiming = new Promise((resolve) => {
+      let ack: Promise<void> | null = null;
+      const obs = new MutationObserver(() => {
+        if (!ack && document.querySelector(`[data-scan-pending="${seq}"]`)) ack = paintedThenMark("scan:ack");
+        if (!document.querySelector(`[data-scan-result="${seq}"]`)) return;
+        obs.disconnect();
+        void Promise.all([ack, paintedThenMark("scan:done")]).then(() => {
+          const at = (name: string) => performance.getEntriesByName(name, "mark")[0]?.startTime;
+          const input = at("scan:input");
+          const done = at("scan:done");
+          const shown = at("scan:ack") ?? done;    // no separate "Recording…" frame: the outcome was the first feedback
+          const hostMs = performance.getEntriesByType("resource")
+            .filter((r) => r.name.includes("/api/mirror") && r.startTime >= input && r.startTime <= done)
+            .reduce((sum, r) => sum + r.duration, 0);
+          resolve({ ackMs: shown - input, doneMs: done - input, hostMs });
+        });
+      });
       obs.observe(document.body, { subtree: true, childList: true, attributes: true });
     });
-    input.form!.requestSubmit();
-    const doneMs = await done;
-    return { ackMs: ackMs < 0 ? doneMs : ackMs, doneMs };
-  }, code);
+  });
+  await page.keyboard.press("Enter");
+  const t = await page.evaluate(() => (window as unknown as { __scanTiming: Promise<Omit<ScanTiming, "code">> }).__scanTiming);
+  return { code, ...t };
 }
 
 test("Doherty: every scan gives feedback in under 400 ms", async ({ page }) => {
@@ -133,15 +171,16 @@ test("Doherty: every scan gives feedback in under 400 ms", async ({ page }) => {
   await page.goto(host.url);
   await login(page);
 
-  const timings = [];
+  const timings: ScanTiming[] = [];
   for (const code of ["LOC-BACK-A1", "NOT-A-REAL-CODE-1", "CMD-DONE", "LOC-RFID-DESK", "NOT-A-REAL-CODE-2"]) {
     timings.push(await timedScan(page, code));
   }
-  console.log("scan feedback ms (ack/done):",
-    timings.map((t) => `${t.ackMs.toFixed(0)}/${t.doneMs.toFixed(0)}`).join(" "));
+  // Reported on every run, per OS, so a trend is visible before it fails.
+  console.log(`scan feedback, in-page, ${process.platform} (ack/done ms, host share of done):`,
+    timings.map((t) => `${t.ackMs.toFixed(0)}/${t.doneMs.toFixed(0)} (host ${t.hostMs.toFixed(0)})`).join("  "));
   for (const t of timings) {
-    expect(t.ackMs).toBeLessThan(400);
-    expect(t.doneMs).toBeLessThan(400);
+    expect(t.ackMs, `${t.code}: "Recording…" painted`).toBeLessThan(BUDGETS.dohertyMs);
+    expect(t.doneMs, `${t.code}: outcome painted (host ${t.hostMs.toFixed(0)} ms of it)`).toBeLessThan(BUDGETS.dohertyMs);
   }
   expect(external).toEqual([]);
 });
