@@ -49,6 +49,11 @@ def _num(value: Any) -> float | None:
         return None
 
 
+def _flag(value: Any) -> bool | None:
+    """A reported on/off state, or None when the device did not report one."""
+    return None if value is None else bool(value)
+
+
 def _ac_watts(power_w: Any, mode: Any, ac_run_w: float) -> float:
     measured = _num(power_w)
     if measured is not None:
@@ -94,13 +99,14 @@ def latest_from_hub(data: dict[str, Any], *, ac_run_w: float) -> dict[str, Any] 
         "hwh_set_point_f": _num(hwh.get("set_point_f")),
         "hwh_mode": hwh.get("mode"),
         "hwh_mode_name": hwh.get("mode"),
-        "hwh_running": bool(hwh.get("running")),
+        "hwh_running": _flag(hwh.get("running")),
         "hwh_tank_health": _num(hwh.get("tank_health")),
         "hwh_compressor_health": _num(hwh.get("compressor_health")),
         "hwh_todays_energy_kwh": _num(hwh.get("energy_kwh")),
         "hwh_connected": bool(hwh.get("connected", True)),
-        "hwh_consumption_w": _num(hwh.get("current_power_w")) or 0.0,
-        "solar_current_power_w": _num(solar.get("current_power_w")) or 0.0,
+        # An unread meter stays None: `or 0.0` reported it as a measured 0 W.
+        "hwh_consumption_w": _num(hwh.get("current_power_w")),
+        "solar_current_power_w": _num(solar.get("current_power_w")),
         "solar_energy_lifetime_wh": _num(solar.get("energy_lifetime_wh")),
         "solar_system_status": solar.get("status"),
         "overall_recommendation": None,
@@ -119,9 +125,9 @@ def history_from_hub(rows: list[dict[str, Any]], *, ac_run_w: float) -> list[dic
             "timestamp": ts,
             "ac_power_mode": row.get("ac_mode"),
             "ac_consumption_w": _ac_watts(None, row.get("ac_mode"), ac_run_w),
-            "hwh_running": bool(row.get("hwh_running")),
-            "hwh_consumption_w": _num(row.get("hwh_current_power_w")) or 0.0,
-            "solar_current_power_w": _num(row.get("solar_current_power_w")) or 0.0,
+            "hwh_running": _flag(row.get("hwh_running")),
+            "hwh_consumption_w": _num(row.get("hwh_current_power_w")),
+            "solar_current_power_w": _num(row.get("solar_current_power_w")),
         })
     out.sort(key=lambda r: r["timestamp"])
     return out

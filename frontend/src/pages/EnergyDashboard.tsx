@@ -75,27 +75,29 @@ const BASE_STANDBY_W = 500;
 const OCCUPANCY_W    = 600;
 
 function getLabStatusFromEnergy(
-  solarW: number,
-  loadW: number,
+  solarW: number | null,
+  loadW: number | null,
   acOn: boolean,
 ): LabStatus {
-  if (loadW === 0 && solarW === 0) {
+  if (loadW == null && solarW == null) {
     return { isOpen: false, label: "NO DATA", detail: "Awaiting sensor data", next: "—" };
   }
-  const isOpen = acOn || loadW > OCCUPANCY_W;
+  const isOpen = acOn || (loadW != null && loadW > OCCUPANCY_W);
   if (isOpen) {
     return {
       isOpen: true,
       label: "OPEN",
-      detail: `${Math.round(loadW)} W load · ${Math.round(solarW)} W solar`,
-      next: acOn ? "HVAC active · occupancy detected" : `${Math.round(loadW - BASE_STANDBY_W)} W above standby`,
+      detail: `${wattsText(loadW)} load · ${wattsText(solarW)} solar`,
+      next: acOn || loadW == null
+        ? "HVAC active · occupancy detected"
+        : `${Math.round(loadW - BASE_STANDBY_W)} W above standby`,
     };
   }
   return {
     isOpen: false,
     label: "CLOSED",
-    detail: `Standby · ${Math.round(loadW)} W`,
-    next: solarW > 200 ? "Solar active · no occupancy" : "No activity detected",
+    detail: `Standby · ${wattsText(loadW)}`,
+    next: solarW != null && solarW > 200 ? "Solar active · no occupancy" : "No activity detected",
   };
 }
 
@@ -106,7 +108,21 @@ function fmt(n: number | null | undefined, decimals = 0): string {
   return n.toFixed(decimals);
 }
 
-function solarPercent(solar: number, total: number): number {
+/** Shown wherever a meter was not read. A missing value is never drawn as 0 W. */
+const NO_READING = "no reading";
+
+/** "1,234" for a reading, "—" for none. */
+function wattsValue(n: number | null | undefined): string {
+  return n == null ? "—" : Math.round(n).toLocaleString();
+}
+
+/** "1,234 W" for a reading, "no reading" for none. */
+function wattsText(n: number | null | undefined): string {
+  return n == null ? NO_READING : `${Math.round(n).toLocaleString()} W`;
+}
+
+function solarPercent(solar: number | null, total: number | null): number | null {
+  if (solar == null || total == null) return null;
   if (total <= 0) return solar > 0 ? 100 : 0;
   return Math.min(100, (solar / total) * 100);
 }
@@ -226,7 +242,21 @@ function SurplusBadge({ status }: { status: "SURPLUS" | "DEFICIT" | "UNKNOWN" })
   );
 }
 
-function StatusDot({ on, label, color }: { on: boolean; label: string; color: string }) {
+function StatusDot({ on, label, color }: { on: boolean | null; label: string; color: string }) {
+  if (on == null) {
+    return (
+      <span
+        className="flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full"
+        style={{
+          background: "rgba(71,85,105,0.15)",
+          color: "var(--text-muted)",
+          border: "1px dashed var(--border-card)",
+        }}
+      >
+        NO READING
+      </span>
+    );
+  }
   return (
     <span
       className="flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full"
@@ -255,7 +285,7 @@ function CustomTooltip({
   label,
 }: {
   active?: boolean;
-  payload?: Array<{ name: string; value: number; color: string }>;
+  payload?: Array<{ name: string; value: number | null; color: string }>;
   label?: string;
 }) {
   if (!active || !payload?.length) return null;
@@ -279,7 +309,7 @@ function CustomTooltip({
             {p.name}
           </span>
           <span className="font-bold tabular-nums" style={{ color: "var(--text-primary)" }}>
-            {Math.round(p.value)} W
+            {wattsText(p.value)}
           </span>
         </div>
       ))}
@@ -296,7 +326,7 @@ function ApplianceRow({
 }: {
   icon: React.ElementType;
   label: string;
-  watts: number;
+  watts: number | null;
   status: React.ReactNode;
   iconColor?: string;
 }) {
@@ -320,7 +350,7 @@ function ApplianceRow({
             {label}
           </p>
           <p className="text-[10px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-            {Math.round(watts)} W
+            {wattsText(watts)}
           </p>
         </div>
       </div>
@@ -404,36 +434,43 @@ export function EnergyDashboard() {
     ? influxData!.history.hvac.reduce((a, b) => a + b, 0) / influxData!.history.hvac.length : null;
   const influxHwhAvg = (influxData?.history?.hwh?.filter(v => v > 0).length ?? 0) > 0
     ? influxData!.history.hwh.reduce((a, b) => a + b, 0) / influxData!.history.hwh.length : null;
-  const influxAvgLoad = influxHvacAvg != null
-    ? Math.round(influxHvacAvg + (influxHwhAvg ?? 0) + 500) : null;
+  // Without a water-heater series the average load is unknown, not HVAC + 0 W.
+  const influxAvgLoad = influxHvacAvg != null && influxHwhAvg != null
+    ? Math.round(influxHvacAvg + influxHwhAvg + 500) : null;
 
   // Fallback: use current mergedLatest readings when history is unavailable
-  const currentLoadW = mergedLatest
-    ? Math.round((mergedLatest.ac_consumption_w ?? 0) + (mergedLatest.hwh_consumption_w ?? 0) + 500)
-    : 0;
+  // A missing reading stays null through every figure derived from it, so an
+  // unread inverter or water heater is shown as "no reading", never as 0 W.
+  const acWatts  = mergedLatest?.ac_consumption_w  ?? null;
+  const hwhWatts = mergedLatest?.hwh_consumption_w ?? null;
+  const currentLoadW = acWatts != null && hwhWatts != null
+    ? Math.round(acWatts + hwhWatts + 500)
+    : null;
 
-  const displaySolarPeak = influxSolarPeak ?? stats?.solar_peak_today ?? 0;
+  const displaySolarPeak = influxSolarPeak ?? stats?.solar_peak_today ?? null;
   const displayAvgLoad   = (influxAvgLoad && influxAvgLoad > 0) ? influxAvgLoad
-    : (currentLoadW > 0 ? currentLoadW : (stats?.total_consumption_avg ?? 0));
+    : (currentLoadW != null && currentLoadW > 0 ? currentLoadW : (stats?.total_consumption_avg ?? null));
 
   // Energy efficiency: current solar as % of current total load
-  const currentSolarW = mergedLatest?.solar_current_power_w ?? 0;
-  const efficiencyPct = currentLoadW > 0 && currentSolarW > 0
+  const currentSolarW = mergedLatest?.solar_current_power_w ?? null;
+  const efficiencyPct = currentLoadW != null && currentLoadW > 0 && currentSolarW != null && currentSolarW > 0
     ? Math.min(100, Math.round((currentSolarW / currentLoadW) * 100))
-    : (displaySolarPeak > 0 && displayAvgLoad > 0
+    : (displaySolarPeak != null && displaySolarPeak > 0 && displayAvgLoad != null && displayAvgLoad > 0
       ? Math.min(100, Math.round((displaySolarPeak / displayAvgLoad) * 100))
       : null);
 
-  // Derive energy status from actual net balance
-  const netW = Math.round(mergedLatest?.net_balance_w ?? 0);
+  // Derive energy status from actual net balance; no balance means UNKNOWN.
+  const netW = mergedLatest?.net_balance_w != null ? Math.round(mergedLatest.net_balance_w) : null;
   const energyStatus: "SURPLUS" | "DEFICIT" | "UNKNOWN" =
-    mergedLatest ? (netW >= 0 ? "SURPLUS" : "DEFICIT") : "UNKNOWN";
+    netW == null ? "UNKNOWN" : netW >= 0 ? "SURPLUS" : "DEFICIT";
 
-  // AC & HWH on/off
-  const acWatts  = mergedLatest?.ac_consumption_w  ?? 0;
-  const hwhWatts = mergedLatest?.hwh_consumption_w ?? 0;
-  const acOn  = influx?.ac_consumption_w  != null ? acWatts  > 50 : AC_ON(latest?.ac_power_mode ?? null);
-  const hwhOn = influx?.hwh_consumption_w != null ? hwhWatts > 50 : !!(latest?.hwh_running);
+  // AC & HWH on/off. The water heater is null (NO READING) when it reported
+  // neither a wattage nor a run state.
+  const acOn  = influx?.ac_consumption_w != null ? (acWatts ?? 0) > 50 : AC_ON(latest?.ac_power_mode ?? null);
+  const hwhOn: boolean | null = influx?.hwh_consumption_w != null
+    ? (hwhWatts ?? 0) > 50
+    : (latest?.hwh_running ?? (hwhWatts != null ? hwhWatts > 50 : null));
+  const solarOn: boolean | null = currentSolarW == null ? null : currentSolarW > 0;
 
   // Lab open/closed — energy-based, updates every 15 s with live InfluxDB data
   const labStatus = useMemo(
@@ -445,7 +482,7 @@ export function EnergyDashboard() {
   const targetTempC  = influx?.ac_target_temp_c  ?? null;
   const pctSolar     = mergedLatest
     ? solarPercent(mergedLatest.solar_current_power_w, mergedLatest.total_consumption_w)
-    : 0;
+    : null;
 
   // Chart data — prefer InfluxDB (30 s) over Postgres (5 min)
   const chartData = useMemo(() => {
@@ -458,22 +495,26 @@ export function EnergyDashboard() {
             : label;
         return {
           label: formattedLabel,
-          Solar:         influxData.history.solar[i]          ?? 0,
-          "Net Balance": influxData.history.net[i]            ?? 0,
-          HVAC:          (influxData.history.hvac ?? [])[i]   ?? 0,
-          "Water Htr":   (influxData.history.hwh  ?? [])[i]  ?? 0,
+          Solar:         influxData.history.solar[i]          ?? null,
+          "Net Balance": influxData.history.net[i]            ?? null,
+          HVAC:          (influxData.history.hvac ?? [])[i]   ?? null,
+          "Water Htr":   (influxData.history.hwh  ?? [])[i]  ?? null,
         };
       });
     }
     if (!history?.labels) return [];
     return history.labels.map((label, i) => ({
       label,
-      Solar:       history.solar[i]       ?? 0,
-      HVAC:        history.ac[i]          ?? 0,
-      "Water Htr": history.hwh[i]         ?? 0,
-      Total:       history.consumption[i] ?? 0,
+      // null leaves a break in the line, never a dip to 0 W.
+      Solar:       history.solar[i]       ?? null,
+      HVAC:        history.ac[i]          ?? null,
+      "Water Htr": history.hwh[i]         ?? null,
+      Total:       history.consumption[i] ?? null,
     }));
   }, [history, influxData]);
+
+  // How many chart intervals have no solar reading, to say so under the chart.
+  const solarGaps = chartData.filter(d => d.Solar == null).length;
 
   const syncTime = dataUpdatedAt
     ? new Date(dataUpdatedAt).toLocaleTimeString([], {
@@ -652,10 +693,10 @@ export function EnergyDashboard() {
                       className="text-5xl font-black tabular-nums leading-none"
                       style={{ color: heroAccent }}
                     >
-                      {netW >= 0 ? "+" : "−"}{Math.abs(netW).toLocaleString()}
+                      {netW == null ? "—" : `${netW >= 0 ? "+" : "−"}${Math.abs(netW).toLocaleString()}`}
                     </span>
                     <span className="text-xl font-bold mb-1" style={{ color: heroAccent }}>
-                      W
+                      {netW == null ? NO_READING : "W"}
                     </span>
                     {/* Animated pulse */}
                     <span
@@ -678,7 +719,7 @@ export function EnergyDashboard() {
                   <div>
                     <p className="text-[10px] uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>Solar</p>
                     <p className="text-sm font-black tabular-nums" style={{ color: "#ffe600" }}>
-                      {Math.round(mergedLatest?.solar_current_power_w ?? 0).toLocaleString()} W
+                      {wattsText(mergedLatest?.solar_current_power_w)}
                     </p>
                   </div>
                 </div>
@@ -692,7 +733,7 @@ export function EnergyDashboard() {
                   <div>
                     <p className="text-[10px] uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>Load</p>
                     <p className="text-sm font-black tabular-nums" style={{ color: "#0088ff" }}>
-                      {Math.round(mergedLatest?.total_consumption_w ?? 0).toLocaleString()} W
+                      {wattsText(mergedLatest?.total_consumption_w)}
                     </p>
                   </div>
                 </div>
@@ -706,7 +747,7 @@ export function EnergyDashboard() {
                   <div>
                     <p className="text-[10px] uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>Solar %</p>
                     <p className="text-sm font-black tabular-nums" style={{ color: "#8b5cf6" }}>
-                      {fmt(pctSolar, 1)}%
+                      {pctSolar == null ? "—" : `${fmt(pctSolar, 1)}%`}
                     </p>
                   </div>
                 </div>
@@ -837,30 +878,34 @@ export function EnergyDashboard() {
           <StatCard
             icon={Sun}
             label="Solar Production"
-            value={Math.round(mergedLatest?.solar_current_power_w ?? 0).toLocaleString()}
-            unit="W"
+            value={wattsValue(currentSolarW)}
+            unit={currentSolarW == null ? undefined : "W"}
             accent="#ffe600"
             highlight
-            sub={`InfluxDB live · ${fmt(pctSolar, 1)}% of load`}
+            sub={
+              currentSolarW == null
+                ? "No reading from the inverter"
+                : pctSolar == null ? "Load unknown" : `${fmt(pctSolar, 1)}% of load`
+            }
           />
           <StatCard
             icon={Home}
             label="Total Load"
-            value={Math.round(acWatts + hwhWatts + 500).toLocaleString()}
-            unit="W"
+            value={wattsValue(currentLoadW)}
+            unit={currentLoadW == null ? undefined : "W"}
             accent="#0088ff"
-            sub="AC + Water Htr + Base"
+            sub={currentLoadW == null ? "Water heater: no reading" : "AC + Water Htr + Base"}
           />
           <StatCard
             icon={Thermometer}
             label="Indoor Temp"
-            value={indoorTempC != null ? fmt(indoorTempC, 1) : fmt(latest?.ac_current_temp_f ?? 0)}
+            value={indoorTempC != null ? fmt(indoorTempC, 1) : fmt(latest?.ac_current_temp_f)}
             unit={indoorTempC != null ? "°C" : "°F"}
             accent="#22d3ee"
             sub={
               targetTempC != null
                 ? `Target ${fmt(targetTempC, 1)} °C · InfluxDB`
-                : `Target ${fmt(latest?.ac_target_temp_f ?? 0)} °F`
+                : `Target ${fmt(latest?.ac_target_temp_f)} °F`
             }
           />
           <StatCard
@@ -869,11 +914,11 @@ export function EnergyDashboard() {
             value={
               influx?.hwh_set_point_c != null
                 ? fmt(influx.hwh_set_point_c, 1)
-                : fmt(latest?.hwh_set_point_f ?? 0)
+                : fmt(latest?.hwh_set_point_f)
             }
             unit={influx?.hwh_set_point_c != null ? "°C" : "°F"}
             accent="#ff6600"
-            sub={`Set point · ${Math.round(hwhWatts)} W draw`}
+            sub={`Set point · ${hwhWatts == null ? `power: ${NO_READING}` : `${Math.round(hwhWatts)} W draw`}`}
           />
         </div>
 
@@ -903,6 +948,7 @@ export function EnergyDashboard() {
                     : data?.source === "energy-hub"
                       ? "Live from the lab energy hub"
                       : "Postgres history"}
+                  {solarGaps > 0 && ` · Solar: ${NO_READING} for ${solarGaps} of ${chartData.length} points (shown as gaps)`}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>
@@ -933,7 +979,7 @@ export function EnergyDashboard() {
             )}
 
             {!isLoading && chartData.length > 0 && (() => {
-              type Row = Record<string, number | string>;
+              type Row = Record<string, number | string | null>;
               const rows = chartData as Row[];
               const hasHvac = rows.some(d => ((d["HVAC"] as number) ?? 0) > 0);
               const hasHwh  = rows.some(d => ((d["Water Htr"] as number) ?? 0) > 0);
@@ -1058,15 +1104,9 @@ export function EnergyDashboard() {
                 <ApplianceRow
                   icon={Sun}
                   label="Solar System"
-                  watts={mergedLatest?.solar_current_power_w ?? 0}
+                  watts={currentSolarW}
                   iconColor="#ffe600"
-                  status={
-                    <StatusDot
-                      on={(mergedLatest?.solar_current_power_w ?? 0) > 0}
-                      label="ON"
-                      color="#ffe600"
-                    />
-                  }
+                  status={<StatusDot on={solarOn} label="ON" color="#ffe600" />}
                 />
               </div>
             </div>
@@ -1174,19 +1214,27 @@ export function EnergyDashboard() {
                 <p className="text-[10px] uppercase tracking-wider font-semibold mb-2 self-start" style={{ color: "var(--text-muted)" }}>
                   Solar Efficiency
                 </p>
-                <AnimatedRadialChart
-                  value={efficiencyPct ?? 0}
-                  size={160}
-                  color={
-                    (efficiencyPct ?? 0) >= 80 ? "#34d399"
-                    : (efficiencyPct ?? 0) >= 40 ? "#fbbf24"
-                    : "#f87171"
-                  }
-                  showLabels
-                  duration={1.2}
-                />
+                {efficiencyPct == null ? (
+                  <p className="text-sm font-semibold py-6" style={{ color: "var(--text-muted)" }}>
+                    — {NO_READING}
+                  </p>
+                ) : (
+                  <AnimatedRadialChart
+                    value={efficiencyPct}
+                    size={160}
+                    color={
+                      efficiencyPct >= 80 ? "#34d399"
+                      : efficiencyPct >= 40 ? "#fbbf24"
+                      : "#f87171"
+                    }
+                    showLabels
+                    duration={1.2}
+                  />
+                )}
                 <p className="text-[10px] mt-1 text-center" style={{ color: "var(--text-muted)" }}>
-                  {currentLoadW > 0 ? "Solar vs current load" : "Solar vs avg load"}
+                  {efficiencyPct == null
+                    ? "Needs a solar and a load reading"
+                    : currentLoadW != null && currentLoadW > 0 ? "Solar vs current load" : "Solar vs avg load"}
                 </p>
               </div>
 
@@ -1198,9 +1246,10 @@ export function EnergyDashboard() {
 
                 {/* Energy distribution bar */}
                 {(() => {
-                  const totalW2 = acWatts + hwhWatts + 500;
-                  const pAc  = totalW2 > 0 ? (acWatts / totalW2) * 100 : 33;
-                  const pHwh = totalW2 > 0 ? (hwhWatts / totalW2) * 100 : 33;
+                  // An unread part of the load is left out of the bar and labelled "—", not counted as 0 W.
+                  const totalW2 = (acWatts ?? 0) + (hwhWatts ?? 0) + 500;
+                  const pAc  = totalW2 > 0 ? ((acWatts ?? 0) / totalW2) * 100 : 33;
+                  const pHwh = totalW2 > 0 ? ((hwhWatts ?? 0) / totalW2) * 100 : 33;
                   const pBase = Math.max(0, 100 - pAc - pHwh);
                   return (
                     <div className="mb-3">
@@ -1208,8 +1257,8 @@ export function EnergyDashboard() {
                         Load Split
                       </p>
                       <div className="flex h-2 rounded-full overflow-hidden gap-0.5">
-                        {pAc  > 0 && <div style={{ width: `${pAc}%`,   background: "#0088ff", borderRadius: 4 }} title={`HVAC ${Math.round(acWatts)}W`} />}
-                        {pHwh > 0 && <div style={{ width: `${pHwh}%`,  background: "#ff6600", borderRadius: 4 }} title={`HWH ${Math.round(hwhWatts)}W`} />}
+                        {pAc  > 0 && <div style={{ width: `${pAc}%`,   background: "#0088ff", borderRadius: 4 }} title={`HVAC ${wattsText(acWatts)}`} />}
+                        {pHwh > 0 && <div style={{ width: `${pHwh}%`,  background: "#ff6600", borderRadius: 4 }} title={`HWH ${wattsText(hwhWatts)}`} />}
                         {pBase > 0 && <div style={{ width: `${pBase}%`, background: "#64748b", borderRadius: 4 }} title="Base 500W" />}
                       </div>
                       <div className="flex items-center gap-3 mt-1.5">
@@ -1220,7 +1269,7 @@ export function EnergyDashboard() {
                         ].map(({ color: c, label, w }) => (
                           <span key={label} className="flex items-center gap-1 text-[9px]" style={{ color: "var(--text-muted)" }}>
                             <span className="w-1.5 h-1.5 rounded-full" style={{ background: c }} />
-                            {label} {Math.round(w)}W
+                            {label} {w == null ? "—" : `${Math.round(w)}W`}
                           </span>
                         ))}
                       </div>
@@ -1235,10 +1284,10 @@ export function EnergyDashboard() {
                     </span>
                     <div className="text-right">
                       <span className="text-[12px] font-black tabular-nums" style={{ color: "#fbbf24" }}>
-                        {displaySolarPeak.toLocaleString()} W
+                        {wattsText(displaySolarPeak)}
                       </span>
                       <p className="text-[9px]" style={{ color: "var(--text-muted)" }}>
-                        {influxSolarPeak != null ? "InfluxDB" : "Postgres"}
+                        {influxSolarPeak != null ? "InfluxDB" : data?.source === "energy-hub" ? "Energy hub" : "Postgres"}
                       </p>
                     </div>
                   </div>
@@ -1248,10 +1297,10 @@ export function EnergyDashboard() {
                     </span>
                     <div className="text-right">
                       <span className="text-[12px] font-black tabular-nums" style={{ color: "#60a5fa" }}>
-                        {displayAvgLoad.toLocaleString()} W
+                        {wattsText(displayAvgLoad)}
                       </span>
                       <p className="text-[9px]" style={{ color: "var(--text-muted)" }}>
-                        {influxAvgLoad != null ? "InfluxDB" : currentLoadW > 0 ? "Live" : "Postgres"}
+                        {influxAvgLoad != null ? "InfluxDB" : currentLoadW != null && currentLoadW > 0 ? "Live" : "Postgres"}
                       </p>
                     </div>
                   </div>

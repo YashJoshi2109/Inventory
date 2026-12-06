@@ -7,40 +7,47 @@ export interface EnergyLatest {
   // AC
   ac_power_mode: string | null;
   ac_operation_mode: string | null;
-  ac_current_temp_f: number;
-  ac_target_temp_f: number;
+  ac_current_temp_f: number | null;
+  ac_target_temp_f: number | null;
   ac_consumption_w: number;
   ac_fan_speed: string | null;
   // HWH
-  hwh_set_point_f: number;
-  hwh_running: boolean;
-  hwh_consumption_w: number;
+  hwh_set_point_f: number | null;
+  /** null when the water heater did not report a run state. */
+  hwh_running: boolean | null;
+  /** null when the water heater was not read: never shown as 0 W. */
+  hwh_consumption_w: number | null;
   hwh_tank_health: number | null;
   hwh_compressor_health: number | null;
   hwh_todays_energy_kwh: number | null;
   // Solar
-  solar_current_power_w: number;
+  /** null when the inverter was not read: never shown as 0 W. */
+  solar_current_power_w: number | null;
   solar_system_status: string | null;
   // Computed
-  total_consumption_w: number;
-  net_balance_w: number;
+  /** null when a component of the load is unknown. */
+  total_consumption_w: number | null;
+  /** null when solar or load is unknown. */
+  net_balance_w: number | null;
   // Recommendations
   overall_recommendation: string | null;
   recommendation_reason: string | null;
 }
 
+/** Each series holds null for an interval with no reading. */
 export interface EnergyHistory {
   labels: string[];
-  solar: number[];
-  ac: number[];
-  hwh: number[];
-  consumption: number[];
-  net: number[];
+  solar: (number | null)[];
+  ac: (number | null)[];
+  hwh: (number | null)[];
+  consumption: (number | null)[];
+  net: (number | null)[];
 }
 
 export interface EnergyStats {
-  solar_peak_today: number;
-  total_consumption_avg: number;
+  /** null when no solar reading exists today. */
+  solar_peak_today: number | null;
+  total_consumption_avg: number | null;
   savings_status: "SURPLUS" | "DEFICIT" | "UNKNOWN";
 }
 

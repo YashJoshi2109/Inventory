@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -139,51 +141,68 @@ BREAKER_EST    = 300    # W
 
 
 def _derive(row: dict[str, Any]) -> dict[str, Any]:
-    """Add computed wattage / net-balance fields if the DB row lacks them."""
+    """Add computed wattage / net-balance fields if the DB row lacks them.
+
+    A value nobody read stays None all the way to the client. Turning it into
+    0 W would present a missing reading as a measurement, and every figure
+    derived from it (total load, net balance) would be invented too.
+    """
     # "or" would turn a measured 0 W into the nameplate estimate, so every
     # fallback below is on None only. An offline air conditioner draws 0 W.
     ac_mode = str(row.get("ac_power_mode") or "").upper()
     ac_w = row.get("ac_consumption_w")
     if ac_w is None:
         ac_w = AC_RUN_POWER if ac_mode not in ("POWER_OFF", "OFFLINE", "OFF", "NAN", "NONE", "") else 0
-    hwh_running = row.get("hwh_running") in (True, "true", "True", 1)
+    # The water heater is estimated from its reported run state; with neither a
+    # wattage nor a run state there is nothing to estimate from.
+    hwh_state = row.get("hwh_running")
     hwh_w = row.get("hwh_consumption_w")
-    if hwh_w is None:
-        hwh_w = HWH_RUN_POWER if hwh_running else HWH_IDLE_POWER
+    if hwh_w is None and hwh_state is not None:
+        hwh_w = HWH_RUN_POWER if hwh_state in (True, "true", "True", 1) else HWH_IDLE_POWER
     total_w = row.get("total_consumption_w")
-    if total_w is None:
+    if total_w is None and hwh_w is not None:
         total_w = ac_w + hwh_w + BASE_LOAD + BREAKER_EST
-    solar_w = float(row.get("solar_current_power_w") or 0)
+    solar_raw = row.get("solar_current_power_w")
+    solar_w = None if solar_raw is None else float(solar_raw)
+    # `is None` rather than `or`, so a real balance of exactly 0 W is kept.
     net_w = row.get("net_balance_w")
-    if net_w is None:
+    if net_w is None and solar_w is not None and total_w is not None:
         net_w = solar_w - total_w
 
     return {
         **row,
-        "ac_consumption_w":    round(ac_w, 2),
-        "hwh_consumption_w":   round(hwh_w, 2),
-        "total_consumption_w": round(total_w, 2),
-        "net_balance_w":       round(net_w, 2),
-        "solar_current_power_w": round(solar_w, 2),
+        "ac_consumption_w":      round(ac_w, 2),
+        "hwh_consumption_w":     _round(hwh_w),
+        "total_consumption_w":   _round(total_w),
+        "net_balance_w":         _round(net_w),
+        "solar_current_power_w": _round(solar_w),
     }
 
 
+def _round(val: Any, ndigits: int = 2) -> float | None:
+    return None if val is None else round(float(val), ndigits)
+
+
+def _savings_status(net_balance_w: Any) -> str:
+    if net_balance_w is None:
+        return "UNKNOWN"
+    return "SURPLUS" if float(net_balance_w) >= 0 else "DEFICIT"
+
+
 def _clean(val: Any) -> Any:
-    """Replace NaN / None with 0 for numeric fields."""
-    if val is None:
-        return 0
+    """Replace NaN with None: a NaN in energy_readings is a missing reading, not 0."""
     try:
         f = float(val)
-        import math
-        return 0 if math.isnan(f) else f
     except (TypeError, ValueError):
         return val
+    return None if math.isnan(f) else f
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
     """Convert a SQLAlchemy Row to a plain dict, cleaning numerics."""
     d = dict(row._mapping)  # type: ignore[attr-defined]
-    return {k: _clean(v) if isinstance(v, (int, float)) else v for k, v in d.items()}
+    return {k: _clean(v) if isinstance(v, (int, float, Decimal)) and not isinstance(v, bool) else v
+            for k, v in d.items()}
 
 
 # ── Routes ─────────────────────────────────────────────────────────────────────
@@ -238,7 +257,7 @@ async def get_dashboard(
         return {
             "latest": None,
             "history": {"labels": [], "solar": [], "ac": [], "hwh": [], "consumption": [], "net": []},
-            "stats": {"solar_peak_today": 0, "total_consumption_avg": 0, "savings_status": "UNKNOWN"},
+            "stats": {"solar_peak_today": None, "total_consumption_avg": None, "savings_status": "UNKNOWN"},
             "live": False,
         }
 
@@ -300,18 +319,18 @@ async def get_dashboard(
         {"today": today_start, **owner_params},
     )
     stats_row = stats_result.fetchone()
-    solar_peak = float(stats_row.solar_peak_today or 0) if stats_row else 0
-    cons_avg   = float(stats_row.total_consumption_avg or 0) if stats_row else 0
-
-    net_balance = float(latest.get("net_balance_w", 0))
+    # SQL MAX/AVG skip NULLs and return NULL when nothing was read today; that
+    # stays None rather than becoming a 0 W peak.
+    solar_peak = stats_row.solar_peak_today if stats_row else None
+    cons_avg   = stats_row.total_consumption_avg if stats_row else None
 
     return {
         "latest":  latest,
         "history": history,
         "stats": {
-            "solar_peak_today":       round(solar_peak, 1),
-            "total_consumption_avg":  round(cons_avg, 1),
-            "savings_status":         "SURPLUS" if net_balance >= 0 else "DEFICIT",
+            "solar_peak_today":       _round(solar_peak, 1),
+            "total_consumption_avg":  _round(cons_avg, 1),
+            "savings_status":         _savings_status(latest.get("net_balance_w")),
         },
         "live": True,
         "source": "postgres",
@@ -327,8 +346,12 @@ def _dashboard_from_rows(
     rows = [_derive(r) for r in history_rows]
     today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     today = [r for r in rows if r["timestamp"] >= today_start] or rows
-    solar_peak = max((r["solar_current_power_w"] for r in today), default=0.0)
-    cons_avg = (sum(r["total_consumption_w"] for r in today) / len(today)) if today else 0.0
+    # The peak and the average cover readings that exist; an unread interval
+    # is skipped, and a day with none at all has no peak rather than 0 W.
+    solar_known = [r["solar_current_power_w"] for r in today if r["solar_current_power_w"] is not None]
+    load_known = [r["total_consumption_w"] for r in today if r["total_consumption_w"] is not None]
+    solar_peak = max(solar_known) if solar_known else None
+    cons_avg = sum(load_known) / len(load_known) if load_known else None
     return {
         "latest": latest,
         "history": {
@@ -340,9 +363,9 @@ def _dashboard_from_rows(
             "net":         [r["net_balance_w"] for r in rows],
         },
         "stats": {
-            "solar_peak_today":      round(float(solar_peak), 1),
-            "total_consumption_avg": round(float(cons_avg), 1),
-            "savings_status":        "SURPLUS" if float(latest["net_balance_w"]) >= 0 else "DEFICIT",
+            "solar_peak_today":      _round(solar_peak, 1),
+            "total_consumption_avg": _round(cons_avg, 1),
+            "savings_status":        _savings_status(latest["net_balance_w"]),
         },
         "live": True,
         "source": source,
