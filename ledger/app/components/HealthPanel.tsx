@@ -6,6 +6,9 @@ import type { BootstrapReport, CloudSyncStatus, EventRow, StatusView } from "../
 import type { HostMeta } from "../../service/types.ts";
 import type { StoreMeta } from "../../service/types.ts";
 
+/** Shown as text, without a scheme: the offline bundle carries no absolute URL (bundle.test.ts). */
+const DOWNLOAD_PAGE_TEXT = "inventory-brown-beta.vercel.app/download";
+
 /**
  * Honesty panel.
  *
@@ -158,6 +161,31 @@ export function HealthPanel({
                 They are read as identifier scans rather than dropped.
               </Note>
             </>
+          )}
+        </Card>
+
+        <Card className="p-4 sm:p-5 space-y-3">
+          <SectionTitle>Get the desktop app</SectionTitle>
+          <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
+            The desktop program for Windows and Mac (CSV files on the computer, USB scanners) and
+            the install steps for this phone app are on the cloud app&apos;s download page.
+          </p>
+          {phone ? (
+            // Same origin as this phone build: an ordinary link, nothing is fetched in the background.
+            <a
+              href="/download"
+              data-testid="get-desktop-app"
+              className="inline-flex min-h-[44px] items-center rounded-xl px-4 text-sm font-semibold underline underline-offset-2"
+              style={{ color: "var(--accent-text)", border: "1px solid var(--border-card)" }}
+            >
+              Open the download page
+            </a>
+          ) : (
+            // The lab program and the desktop program make no network request, so the address is text to type.
+            <p className="text-sm" style={{ color: "var(--text-primary)" }}>
+              In a browser, go to{" "}
+              <span className="font-mono" data-testid="get-desktop-app">{DOWNLOAD_PAGE_TEXT}</span>
+            </p>
           )}
         </Card>
       </div>
