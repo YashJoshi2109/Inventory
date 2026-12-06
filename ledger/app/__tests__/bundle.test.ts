@@ -29,6 +29,7 @@ const ALLOWED_URL_TEXT: Record<string, string> = {
   "http://www.w3.org/1998/Math/MathML": "MathML namespace identifier, not a network address",
   "http://www.w3.org/XML/1998/namespace": "XML namespace identifier, not a network address",
   "http://www.w3.org/1999/xlink": "XLink namespace identifier, not a network address",
+  "https://rfid.uta.edu": "GS1 Digital Link base encoded INTO item QR labels (core/codes.ts), matching the cloud app's labels; data on paper, never requested",
 };
 
 function bundleText(): string {
