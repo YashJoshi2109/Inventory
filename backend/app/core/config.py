@@ -129,6 +129,22 @@ class Settings(BaseSettings):
     SANDBOX_MODE: bool = False
     SANDBOX_COPILOT_LIMIT: int = 10
 
+    # Cloud ledger bridge (app/services/ledger_publisher.py). The cloud app is a
+    # ledger device: its device id is this database's ledger_identity
+    # (INV-XXXXXX, minted by migration 013), because every inventory event
+    # already carries it in its event_id. It is read from the database, not
+    # configured, so the two can never disagree.
+    LEDGER_CLOUD_LABEL: str = "Cloud app (Postgres)"
+    # JSON object, Postgres location code -> ledger location code, for a
+    # location that is physically a place with a printed LOC- label, e.g.
+    # {"A1": "LOC-BACK-A1"}. Unlisted locations publish as LOC-<code>. Decide
+    # this before the first production backfill: published rows are permanent.
+    LEDGER_LOCATION_CODES: str = ""
+    # Deliver pending outbox rows to the relay before answering a pull, so a
+    # phone always sees the cloud's latest writes even when no background
+    # worker runs (Cloud Run throttles CPU between requests).
+    LEDGER_PUBLISH_ON_PULL: bool = True
+
     # MQTT — domain events to external subscribers (analytics, IoT, ERP)
     MQTT_ENABLED: bool = False
     MQTT_BROKER_HOST: str = "localhost"
