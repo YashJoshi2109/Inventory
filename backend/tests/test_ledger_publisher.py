@@ -315,6 +315,41 @@ async def test_backfill_twice_publishes_nothing_and_changes_no_byte(scratch, ase
     assert relay_rows(engine) == before
 
 
+GOLDEN = BACKEND.parent / "ledger" / "fixtures" / "cloud" / "relay_rows.json"
+GOLDEN_DEVICE = "INV-C10UD0"
+
+
+@needs_pg
+@pytest.mark.asyncio
+async def test_published_rows_match_the_golden_file_the_ledger_reads(scratch, asession):
+    """The rows the relay holds after the backfill, as a phone pulls them.
+
+    ledger/core/__tests__/cloudBridge.test.ts replays this file through the
+    pull planner and the status algorithm, so the Python that writes these rows
+    and the TypeScript that reads them are held to the same bytes. The install's
+    random device id is replaced by a fixed one. WRITE_LEDGER_GOLDEN=1 rewrites
+    the file after a deliberate mapping change.
+    """
+    engine, _, _ = scratch
+    with engine.connect() as c:
+        dev = c.execute(sa.text("SELECT device_id FROM ledger_identity")).scalar_one()
+    minter = lp.item_minter_of(dev)
+
+    def fixed(text_: str) -> str:
+        return text_.replace(f"ITM-{minter}-", f"ITM-{lp.item_minter_of(GOLDEN_DEVICE)}-").replace(dev, GOLDEN_DEVICE)
+
+    rows = [
+        {"kind": kind, "device_id": fixed(device), "event_id": fixed(eid), "row": json.loads(fixed(row))}
+        for eid, device, kind, row in relay_rows(engine)
+    ]
+    catalog = await run(asession, lp.location_catalog)
+    body = json.dumps({"rows": rows, "catalog": catalog}, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
+    if os.getenv("WRITE_LEDGER_GOLDEN") == "1":
+        GOLDEN.parent.mkdir(parents=True, exist_ok=True)
+        GOLDEN.write_text(body, encoding="utf-8")
+    assert GOLDEN.read_text(encoding="utf-8") == body
+
+
 @needs_pg
 @pytest.mark.asyncio
 async def test_published_rows_say_where_each_item_is(scratch):

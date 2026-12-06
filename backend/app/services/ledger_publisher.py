@@ -215,6 +215,12 @@ def canonical(row: dict[str, str]) -> str:
     return json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def item_minter_of(device_id: str) -> str:
+    """The install's part of its item ids (app.core.ledger_envelope.item_minter)."""
+    from app.core.ledger_envelope import item_minter
+    return item_minter(device_id)
+
+
 def item_event_id(device_id: str, n: int) -> str:
     return f"{device_id}-I-{n:0{ITEM_SEQ_WIDTH}d}"
 

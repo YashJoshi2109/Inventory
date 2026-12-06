@@ -5,7 +5,7 @@
  * ledger/core, Dexie, or the bridge client directly -- a test enforces that.
  */
 import type { EventRow, ItemRow } from "../core/schema.ts";
-import type { CommandVerb } from "../core/locations.ts";
+import type { CommandVerb, LocationCatalog } from "../core/locations.ts";
 import type { Conflict, StatusRow } from "../core/status.ts";
 import { COMMAND_IDLE_SECONDS, LAB_LOCATIONS } from "../core/locations.ts";
 
@@ -18,7 +18,7 @@ export type { EventRow, ItemRow } from "../core/schema.ts";
 export type { Conflict, ConflictKind, StatusRow, StatusSource, Confidence } from "../core/status.ts";
 export type { PinVerdict, PinVerifier } from "./pin.ts";
 export type { StoreMeta } from "../store/types.ts";
-export type { CommandVerb } from "../core/locations.ts";
+export type { CommandVerb, LocationCatalog } from "../core/locations.ts";
 
 export interface LedgerConfig {
   /** Location code -> human label. Printed as shelf barcode labels. */
@@ -257,6 +257,12 @@ export interface CloudSyncStatus {
   generation?: number;
   /** What the last disconnect did (and, on the desktop, the last connect), in a sentence. */
   notice?: string | null;
+  /**
+   * The cloud app's places as the last sync fetched them (GET
+   * /ledger/locations), or null before the first. LedgerService merges them
+   * under the configured places so the cloud's shelf labels scan as places.
+   */
+  catalog?: LocationCatalog | null;
 }
 
 /** What one cloud sync did. */

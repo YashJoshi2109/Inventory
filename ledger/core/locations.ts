@@ -63,6 +63,52 @@ export type CommandVerb = "checkout" | "return" | "cycle-count" | "done";
 /** "check-out and return also end after 5 idle minutes" — the sheet, verbatim. */
 export const COMMAND_IDLE_SECONDS = 300;
 
+/**
+ * A scanned value as a location code. The cloud app prints its shelf labels
+ * as `LOC:A1` (a colon); the ledger's grammar, and every printed lab label, is
+ * `LOC-A1` (manual section 2.2). Both mean the same code, so the colon form is
+ * read as the hyphen form here, in one place. Anything else is returned
+ * upper-cased and otherwise unchanged.
+ */
+export function canonicalLocationCode(raw: string): string {
+  const v = (raw ?? "").trim().toUpperCase();
+  const m = /^LOC:([A-Z0-9][A-Z0-9:-]*)$/.exec(v);
+  return m ? `LOC-${m[1].replace(/:/g, "-")}` : v;
+}
+
+/**
+ * The cloud app's places, as GET /api/v1/ledger/locations serves them:
+ * code -> label, and each printed value (upper-cased) -> the code it means.
+ */
+export interface LocationCatalog {
+  locations: Record<string, string>;
+  aliases: Record<string, string>;
+}
+
+/**
+ * Places this device knows, plus the cloud's. A code already configured keeps
+ * its own label: the printed name on a lab label outranks the cloud's name for
+ * it. Aliases are kept only when they point at a code in the result.
+ */
+export function mergeLocationCatalog(
+  base: Readonly<Record<string, string>>, catalog: LocationCatalog | null | undefined,
+): { locations: Record<string, string>; aliases: Record<string, string> } {
+  const locations: Record<string, string> = { ...base };
+  const known = new Set(Object.keys(base).map((c) => c.trim().toUpperCase()));
+  for (const [code, label] of Object.entries(catalog?.locations ?? {})) {
+    const key = canonicalLocationCode(code);
+    if (!/^LOC-[A-Z0-9-]+$/.test(key) || known.has(key)) continue;
+    locations[key] = String(label);
+    known.add(key);
+  }
+  const aliases: Record<string, string> = {};
+  for (const [value, code] of Object.entries(catalog?.aliases ?? {})) {
+    const target = canonicalLocationCode(code);
+    if (known.has(target)) aliases[(value ?? "").trim().toUpperCase()] = target;
+  }
+  return { locations, aliases };
+}
+
 /** The verb a scanned code commands, or null when it is not a command. */
 export function commandFor(code: string): CommandVerb | null {
   return COMMAND_CODES[(code ?? "").trim().toUpperCase()] ?? null;
