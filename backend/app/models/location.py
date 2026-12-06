@@ -56,10 +56,12 @@ class Location(Base):
         "StockLevel", back_populates="location"
     )
     inbound_events: Mapped[list["InventoryEvent"]] = relationship(  # type: ignore[name-defined]
-        "InventoryEvent", back_populates="to_location", foreign_keys="InventoryEvent.to_location_id"
+        "InventoryEvent", back_populates="to_location", foreign_keys="InventoryEvent.to_location_id",
+        passive_deletes="all",  # ON DELETE SET NULL does it; see user.py
     )
     outbound_events: Mapped[list["InventoryEvent"]] = relationship(  # type: ignore[name-defined]
-        "InventoryEvent", back_populates="from_location", foreign_keys="InventoryEvent.from_location_id"
+        "InventoryEvent", back_populates="from_location", foreign_keys="InventoryEvent.from_location_id",
+        passive_deletes="all",  # ON DELETE SET NULL does it; see user.py
     )
 
 

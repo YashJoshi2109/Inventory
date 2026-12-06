@@ -66,7 +66,11 @@ class User(Base):
         "PasskeyCredential", back_populates="user", cascade="all, delete-orphan"
     )
     inventory_events: Mapped[list["InventoryEvent"]] = relationship(  # type: ignore[name-defined]
-        "InventoryEvent", back_populates="actor", foreign_keys="InventoryEvent.actor_id"
+        "InventoryEvent", back_populates="actor", foreign_keys="InventoryEvent.actor_id",
+        # Leave actor_id to the foreign key's ON DELETE SET NULL. Without this
+        # the ORM nulls it itself, which the append-only guard (migration 013)
+        # refuses; see tests/test_orm_deletes_and_event_guard.py.
+        passive_deletes="all",
     )
     role_requests: Mapped[list["RoleRequest"]] = relationship(
         "RoleRequest", foreign_keys="RoleRequest.user_id", back_populates="user", cascade="all, delete-orphan"
