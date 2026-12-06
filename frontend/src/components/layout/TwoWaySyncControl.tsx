@@ -163,14 +163,14 @@ function AdminControl({ variant }: { variant: "bar" | "sheet" }) {
         registered offline are added. Anything the cloud cannot decide waits on the Ledger page for review.
         {data?.last_dry_run ? ` The last dry run would have applied ${data.last_dry_run.applied} and held ${data.last_dry_run.held}.` : ""}
       </p>
-      {data && !data.started && data.history_rows > 0 && (
+      {data && data.history_rows > 0 && (
         <label className="mt-3 flex items-start gap-3 min-h-[44px] text-sm" style={{ color: "var(--text-primary)" }}>
           <input type="checkbox" className="mt-1 w-5 h-5" checked={withHistory}
                  onChange={(e) => setWithHistory(e.target.checked)} />
           <span>
-            Also apply the {data.history_rows} scan(s) recorded before now.
+            Also apply the {data.history_rows} scan(s) {data.started ? "pushed while it was off" : "recorded before now"}.
             <span className="block text-xs" style={{ color: "var(--text-secondary)" }}>
-              Left unticked, two-way sync starts with the next scan; the earlier ones stay on the Ledger page.
+              Left unticked, two-way sync starts with the next scan; the waiting ones stay on the Ledger page only.
             </span>
           </span>
         </label>

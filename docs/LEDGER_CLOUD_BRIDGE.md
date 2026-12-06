@@ -173,9 +173,10 @@ says, and the switch refuses to turn on (409).
   requests, so there is no background worker; an admin can also run it from the Ledger page
   ("Apply new scans now", "Run a dry run now") or `POST /api/v1/ledger/cloud/ingest/run`;
   those runs are audited.
-- **The first switch to On** starts from the rows that arrive after it. The rows the relay
-  already holds are left as history unless the admin ticks "Also apply the N scans recorded
-  before now" (`include_history`). A dry run before that shows what they would do.
+- **Switching On** (the first time, and again after Off or Dry run) with device rows waiting
+  requires a choice: "Also apply the N scans …" (`include_history: true`) applies them, unticked
+  (`false`) starts from the next row. Asked for neither, the API refuses (409) rather than apply a
+  backlog nobody chose. A dry run before that shows what they would do.
 - **force-off** stops every stock write: runs, "apply now", resolving a conflict and retrying a
   held row all answer 409. Leaving a review unapplied (with or without voiding) stays possible.
 - A push or pull never waits for another run: it tries the ingest lock and skips when it is
@@ -185,8 +186,11 @@ says, and the switch refuses to turn on (409).
 
 The quantity is 1 per scan unless the row's notes carry `qty=N` (at most 10 000; more is held).
 "Stock" below means the item's `stock_levels` at the moment the row is applied, read with the
-rows locked (`FOR UPDATE`) so a cloud write in progress is waited for, not raced. An open loan is
-the item's latest stock-out with a borrower that no return has brought back and no void undid.
+rows locked (`FOR UPDATE`, in `(item_id, location_id)` order) so a cloud write in progress is
+waited for, not raced. The cloud's own stock writes take the same locks in the same order and add
+to a balance in one statement (`quantity = stock_levels.quantity + delta`), so neither side can
+overwrite the other's change. An open loan is the item's latest stock-out with a borrower whose
+returns add up to less than it took, and which no void undid.
 
 | Device row | Cloud stock now | Cloud event (`source='ledger'`) | Otherwise held as |
 |---|---|---|---|
@@ -197,11 +201,11 @@ the item's latest stock-out with a borrower that no return has brought back and 
 | | on several shelves, not L | | `ambiguous_shelf` |
 | `count` on L | some on L | `CYCLE_COUNT` qty at L, balances unchanged | `count_mismatch` when none on L |
 | `checkout` | one shelf S with ≥ qty (or the row's own L) | `STOCK_OUT` qty from S, `borrower` = the row's user | `insufficient_stock`, `ambiguous_shelf` |
-| `return` | an open loan | `STOCK_IN` of at most the loan's units, to the row's L, else the shelf the loan left; the loan is then returned, once | `no_shelf` when there is no open loan: a return never invents stock |
+| `return` | an open loan | `STOCK_IN` of at most the units still out, to the row's L, else the shelf the loan left; partial returns add up until the loan is back | `no_shelf` when there is no open loan: a return never invents stock |
 | `missing` on L | | never applied by itself | `missing` |
 | scan with no place and no command | | none (`skipped`: "seen") | |
 | `observation` (RFID), `location`, `command` | | none (`skipped`) | |
-| `correction void` of an applied row | | the inverse of the row and every amend applied on it, as one event, under the void's id; once per target, however many voids or resolutions name it; a returned loan is not undone again | `reversal_blocked` when the units moved on |
+| `correction void` (of anything, voids included) | | the void is followed down to the row it decides about; if that row's voided-or-not state under the corrections rule (newest first, a voided void voids nothing) changed, the cloud undoes it (the row and every amend on it, as one event) or brings it back, under the void's own id; a loan's returned units are never put back twice | `reversal_blocked` when the units moved on |
 | `correction void` of a held row | | none; the held row becomes `voided` | |
 | `correction amend` of an applied placement | | one `TRANSFER` from the shelf the last amend left the units on to the new one | `unsupported` for other kinds |
 | `correction amend` / `confirmation` of an unapplied scan (held, unplaced) | | the scan as corrected (core/corrections.ts `apply`), under the correction's id; the original is then superseded and never applied as well | as for that scan; an amend of a scan held in a conflict waits for the resolution |
@@ -226,8 +230,13 @@ however often they are retried, so a later item registration or shelf ruling app
   once take turns (tested with four concurrent runs). Each row runs in its own savepoint, and
   anything that goes wrong with it — a database error, a value nothing anticipated — is logged
   with the row's id and held for review with its cause, and the rest go on: one row can never
-  stop the cursor. `ledger_reversals` records each undone event once, so neither a second void
-  nor a conflict resolution can undo it again.
+  stop the cursor. A transient database error (deadlock, serialization failure, lock or
+  statement timeout, lost connection) is not the row's fault: the run stops, its transaction rolls
+  back, and the next run takes the same rows (an admin's "apply now" answers 503). The race check
+  and the delivery after a run each run in a savepoint of their own, so neither can undo what was
+  applied. `ledger_reversals` marks each undone row once, so neither a second void nor a conflict
+  resolution can undo it again; a review dismissed with void is marked the same way, so no later
+  amend or confirmation brings it back.
 - Nothing the ingester writes returns to the relay as a cloud row. It runs with
   `ledger.ingesting = on`, and the outbox triggers enqueue nothing while that is set; besides,
   the event trigger never enqueues an event whose `source` starts with `ledger` or whose envelope
@@ -327,7 +336,11 @@ rows); barcode add/remove (revise); category rename (revise of each item in it).
 
 ### Migration 018: two-way sync
 
-1. **Merge.** `alembic upgrade head` runs 018: three new tables, one nullable column, one new
+1. **Merge in a quiet window** (no scanning session under way). `alembic upgrade head` runs 018
+   with `lock_timeout = 5s` and `statement_timeout = 60s`: if a long request holds a table, the
+   deploy fails and rolls back instead of queueing every request behind it, and is simply retried.
+   The only `ACCESS EXCLUSIVE` step, the nullable `items.ledger_origin` column (a catalog change, no
+   rewrite), runs last. 018: three new tables, one nullable column, one new
    trigger and new trigger bodies, five indexes; no existing row changes. Ingest stays **off**
    (`LEDGER_INGEST_ENABLED` unset means `false`). From then on every stock change owes a stock row.
 2. **Publish the balances**, once: run the backfill again (same command as above). Expected on
