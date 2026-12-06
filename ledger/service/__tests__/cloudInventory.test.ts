@@ -81,11 +81,38 @@ describe("a fresh phone and the cloud's inventory", () => {
     await service.connectCloud("maria", "pw", "Maria's phone");
     const report = await service.syncCloud();
     expect(report.ok).toBe(true);
-    expect(report.imported).toEqual({ items: 9, events: 16 });
+    expect(report.imported).toEqual({ items: 9, events: 25 });
     const rows = (await service.getStatus()).rows;
     expect(rows).toHaveLength(9);
     expect(rows.find((r) => r.description === "Walkie talkie")?.status_label)
       .toBe("on Shelf F1 (Woolf Hall SEAR Lab)");
+  });
+
+  it("shows the cloud's counts per shelf, follows a later stock-out, and says which way rows went", async () => {
+    const relay = new CloudRelay();
+    const { service } = phone(relay);
+    await service.connectCloud("maria", "pw", "Maria's phone");
+    await service.syncCloud();
+    let status = await service.getStatus();
+    const walkie = status.rows.find((r) => r.description === "Walkie talkie")!;
+    expect(status.stock[walkie.item_id].onHand).toEqual([{ location: "LOC-F1", quantity: "3" }]);
+    expect(service.cloudStatus()).toMatchObject({ lastReceivedRows: 34, lastSentUtc: null });
+
+    // Someone stocks one out in the cloud app: the cloud publishes the event and the new balance.
+    clock.ms += 60_000;
+    const cloud = "INV-C10UD0";
+    const base = { reader_id: "", antenna_id: "", avg_rssi_dbm: "", read_count: "", window_start_utc: "",
+                   window_end_utc: "", confidence: "", user: "cloud-app", datetime_utc: iso() };
+    relay.rows.push({ kind: "log", device_id: cloud, event_id: `${cloud}-000901`, cursor: relay.rows.length + 1, row: {
+      ...base, event_id: `${cloud}-000901`, device_id: cloud, seq: "901", event_type: "command", value: walkie.item_id,
+      location_context: "", command_context: "stock", notes: "on_hand=LOC-F1:2; total=2; unit=pcs",
+    } });
+    await service.scan("LOC-A1");
+    await service.syncCloud();
+    status = await service.getStatus();
+    expect(status.stock[walkie.item_id].onHand).toEqual([{ location: "LOC-F1", quantity: "2" }]);
+    expect(service.cloudStatus()).toMatchObject({ lastReceivedRows: 1, lastSentRows: 1 });
+    expect(service.cloudStatus().lastSentUtc).toBe(iso());
   });
 
   it("scans the cloud's printed LOC:A1 label as the place LOC-A1, and its catalog survives a restart offline", async () => {

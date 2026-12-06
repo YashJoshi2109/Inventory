@@ -84,7 +84,12 @@ const FIELDS: [json: string, ini: string][] = [
   ["lastSyncedUtc", "last_synced_utc"],
   ["lastAttemptUtc", "last_attempt_utc"],
   ["lastError", "last_error"],
+  ["lastSentUtc", "last_sent_utc"],
+  ["lastSentRows", "last_sent_rows"],
+  ["lastReceivedUtc", "last_received_utc"],
+  ["lastReceivedRows", "last_received_rows"],
 ];
+const NUMERIC = new Set(["cursor", "lastSentRows", "lastReceivedRows"]);
 
 const iniSafe = (v: string) => v.replace(/[\r\n%]+/g, " ").slice(0, 400);
 
@@ -94,7 +99,7 @@ export function configTokenStore(settings: CloudSettings): KeyValueStore {
       const out: Record<string, unknown> = {};
       for (const [json, ini] of FIELDS) {
         const v = settings.get(ini);
-        out[json] = json === "cursor" ? Number(v || 0) : json === "token" || json === "label" ? v : (v || null);
+        out[json] = NUMERIC.has(json) ? Number(v || 0) : json === "token" || json === "label" ? v : (v || null);
       }
       return JSON.stringify(out);
     },
