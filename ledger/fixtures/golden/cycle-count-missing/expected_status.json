@@ -1,0 +1,62 @@
+{
+  "description": "Requirements gap 6: a cycle count of Back shelves A-1 finds T-0001, does not find T-0002, and CMD-DONE writes a missing verdict for it. T-0003 on B-2 is not touched.",
+  "referenceDivergence": "The reference writes its missing verdict with event_type=count, which is outside the contract enum (manual section 2.2); this program writes event_type=command, command_context=missing, which the reference skips as a control row. Same outcome, contract row shape.",
+  "rows": [
+    {
+      "item_id": "ITM-AB12-0001",
+      "description": "Green hard case",
+      "category": "Supplies",
+      "gtin": "",
+      "serial_number": "T-0001",
+      "epc": "",
+      "status": "on-shelf-LOC-BACK-A1",
+      "status_label": "on Back shelves A-1",
+      "location": "LOC-BACK-A1",
+      "source": "barcode",
+      "confidence": "medium",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "INV-AB12-000006",
+      "last_seen_utc": "2026-12-02T15:00:09Z",
+      "last_user": "yash"
+    },
+    {
+      "item_id": "ITM-AB12-0002",
+      "description": "Fluke 87V multimeter",
+      "category": "Test and measurement",
+      "gtin": "",
+      "serial_number": "T-0002",
+      "epc": "",
+      "status": "unknown",
+      "status_label": "missing from Back shelves A-1 (cycle count)",
+      "location": "",
+      "source": "count",
+      "confidence": "medium",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "INV-AB12-000007",
+      "last_seen_utc": "2026-12-02T15:00:20Z",
+      "last_user": "yash"
+    },
+    {
+      "item_id": "ITM-AB12-0003",
+      "description": "Label printer",
+      "category": "RFID and barcode",
+      "gtin": "",
+      "serial_number": "T-0003",
+      "epc": "",
+      "status": "on-shelf-LOC-BACK-B2",
+      "status_label": "on Back shelves B-2",
+      "location": "LOC-BACK-B2",
+      "source": "barcode",
+      "confidence": "medium",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "INV-AB12-000003",
+      "last_seen_utc": "2026-12-01T10:00:10Z",
+      "last_user": "maria"
+    }
+  ],
+  "conflicts": [],
+  "unknownScanCount": 0
+}
