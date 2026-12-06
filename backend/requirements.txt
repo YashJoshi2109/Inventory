@@ -1,7 +1,7 @@
 # Core
 fastapi==0.115.5
 uvicorn[standard]==0.32.1
-python-multipart==0.0.12
+python-multipart==0.0.34
 
 # Database
 sqlalchemy==2.0.36
@@ -11,7 +11,7 @@ asyncpg==0.30.0
 psycopg2-binary==2.9.10
 
 # Auth
-python-jose[cryptography]==3.3.0
+PyJWT==2.15.1
 passlib[bcrypt]==1.7.4
 bcrypt==4.0.1
 webauthn>=2.1.0
@@ -24,7 +24,7 @@ email-validator==2.2.0
 # Barcode / QR
 python-barcode==0.15.1
 qrcode[pil]==8.0
-Pillow==11.0.0
+Pillow==13.0.0
 reportlab==4.2.5
 
 # Import pipeline
@@ -60,7 +60,7 @@ influxdb-client[async]==1.50.0
 
 # Utilities
 python-slugify==8.0.4
-python-dotenv==1.0.1
+python-dotenv==1.2.2
 structlog==24.4.0
 tenacity==9.0.0
 
@@ -68,5 +68,5 @@ tenacity==9.0.0
 paho-mqtt==2.1.0
 
 # Testing
-pytest==8.3.4
-pytest-asyncio==0.24.0
+pytest==9.0.3
+pytest-asyncio==1.5.0
