@@ -47,7 +47,7 @@ export const tab = (page: Page, name: string) => page.getByRole("button", { name
 export async function scan(page: Page, value: string) {
   await tab(page, "scan");
   await page.getByLabel("scan input").fill(value);
-  await page.getByRole("button", { name: "Log", exact: true }).click();
+  await page.getByRole("button", { name: "Record scan", exact: true }).click();
   await expect(page.locator("[data-scan-result]")).toBeVisible();
 }
 

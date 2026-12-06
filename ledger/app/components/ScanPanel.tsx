@@ -20,7 +20,7 @@ import { CameraScanner } from "./CameraScanner.tsx";
  * answers. `data-scan-result` carries a per-scan sequence number so the e2e
  * suite can time that from inside the page.
  *
- * The Log button and the mode switch never move (Fitts): the outcome renders
+ * The Record button and the mode switch never move (Fitts): the outcome renders
  * below them, so a scan's result cannot push the next target around.
  *
  * This component classifies nothing and decides nothing: it hands the raw
@@ -170,8 +170,11 @@ export function ScanPanel({
                 className="shrink-0"
                 style={{ height: 56, minWidth: 88 }}
                 leftIcon={<QrCode size={18} aria-hidden="true" />}
+                // Not "Log": the Event log tab is a different button, and two
+                // controls a screen reader announces alike are one too many.
+                aria-label="Record scan"
               >
-                Log
+                Record
               </Button>
             </form>
 

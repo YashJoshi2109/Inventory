@@ -234,7 +234,7 @@ test("with the network cut, the whole workflow runs and no request leaves the pr
   await tab(page, "scan");
   await wedgeScan(page, "LOC-RFID-DESK");
   await wedgeScan(page, GTIN);
-  for (const t of ["status", "items", "log", "sync", "health"]) await tab(page, t);
+  for (const t of ["status", "items", "Event log", "sync", "health"]) await tab(page, t);
   await tab(page, "status");
   await expect(page.locator("tbody tr").filter({ hasText: ITEM })).toContainText("on RFID desk");
   await noRequestsLeft(a);
