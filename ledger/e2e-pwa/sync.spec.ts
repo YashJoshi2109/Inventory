@@ -105,7 +105,7 @@ test("a phone that reconnects syncs by itself, without a tap", async ({ browser 
   await ctxA.setOffline(false);                 // the 'online' event starts a sync
   await expect.poll(async () => {
     await syncCloud(b);
-    await tab(b, "log");
+    await tab(b, "Event log");
     return b.getByText("LOC-RFID-DESK").count();
   }, { timeout: 20_000 }).toBeGreaterThan(0);
 

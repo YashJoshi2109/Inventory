@@ -15,5 +15,9 @@ export default defineConfig({
   timeout: 60_000,
   use: {
     trace: "retain-on-failure",
+    // Bounded steps: a click, navigation or wait that stalls fails in seconds
+    // with the step's name, instead of running into the test timeout.
+    actionTimeout: 15_000,
+    navigationTimeout: 20_000,
   },
 });

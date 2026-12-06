@@ -58,6 +58,39 @@ test("after one visit it opens and records scans in airplane mode", async ({ bro
   await ctx.close();
 });
 
+test("the first offline launch right after a first visit opens in under 2 s", async ({ browser }) => {
+  // First visit, nothing else: no sign-in, no waiting around. The shell must
+  // be cached and the page controlled within seconds of the first load
+  // (index.html starts the registration before the bundle runs), and the
+  // offline launch that follows must not wait on the network for anything.
+  const ctx = await phoneContext(browser);
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => { throw new Error(`uncaught page error: ${e.message}`); });
+  const t0 = Date.now();
+  await page.goto("/ledger/");
+  await expect(page.getByLabel("your name")).toBeVisible();
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), undefined, { polling: 50, timeout: 10_000 });
+  const readyMs = Date.now() - t0;
+  console.log(`offline-ready ${readyMs} ms after the first navigation`);
+  expect(readyMs, "shell cached and page controlled").toBeLessThan(5_000);
+
+  await ctx.setOffline(true);
+  const t1 = Date.now();
+  await page.reload({ timeout: 10_000 });
+  await expect(page.getByLabel("your name")).toBeVisible({ timeout: 10_000 });
+  const offlineMs = Date.now() - t1;
+  console.log(`offline launch rendered in ${offlineMs} ms`);
+  expect(offlineMs).toBeLessThan(2_000);
+
+  // A second offline launch, as on every later day.
+  const t2 = Date.now();
+  await page.reload({ timeout: 10_000 });
+  await expect(page.getByLabel("your name")).toBeVisible({ timeout: 10_000 });
+  expect(Date.now() - t2).toBeLessThan(2_000);
+  await shot(page, "pwa-first-offline-launch");
+  await ctx.close();
+});
+
 test("Chrome's install prompt becomes an Install button", async ({ browser }) => {
   const ctx = await phoneContext(browser);
   const page = await openApp(ctx);

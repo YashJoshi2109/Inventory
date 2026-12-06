@@ -153,6 +153,18 @@
     scroll-behavior: smooth;
   }
 
+  /* Where toasts sit (toast.ts): bottom right, clear of the top bar's
+     controls at every width, and above the phone bottom nav (64px plus the
+     raised Scan button) below lg, where that nav is shown. */
+  :root {
+    --ui-toast-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+  @media (min-width: 1024px) {
+    :root {
+      --ui-toast-bottom: 16px;
+    }
+  }
+
   body {
     font-family: "Outfit", system-ui, sans-serif;
     color: var(--text-primary);

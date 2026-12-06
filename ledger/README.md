@@ -84,7 +84,7 @@ node scripts/serve-pwa.mjs --backend http://127.0.0.1:8000   # http://localhost:
 | `npm run typecheck` | TypeScript is clean, the React app and the shared UI package included |
 | `python3 -m unittest discover -s host` | 28 host tests (run from `ledger/`, or `cd host && python3 -m unittest test_host`) |
 | `npm run crossvalidate` | our status algorithm still agrees with Jones's baseline, field by field |
-| `npm run test:e2e` | 19 end-to-end tests against the real host, with every external request aborted, including the UX checks |
+| `npm run test:e2e` | 24 end-to-end tests against the real host, with every external request aborted, including the UX checks |
 | `npm test -- bundle` | the built bundle reaches no external URL, and carries no service worker, camera decoder or relay code |
 | `npm run test:e2e:pwa` | the phone build against a real backend and PostgreSQL: install, airplane-mode reload, four screen sizes, two phones converging through the relay (needs `npm run build:pwa`; see `playwright.pwa.config.ts`) |
 | `npm run verify:disk <data-dir>` | CSV written by the host round-trips byte-identically through `core` |
@@ -137,10 +137,12 @@ The UX rules are tests, in `e2e/ux.spec.ts`, run with the network cut like the r
 | Rule | What is checked |
 |---|---|
 | Doherty | every scan shows feedback in under 400 ms, timed inside the page |
-| Fitts | primary actions are at least 44 x 44 px, and the Log button does not move when a result appears |
+| Fitts | primary actions are at least 44 x 44 px, and the Record scan button does not move when a result appears |
 | Hick and Miller | at most 7 top-level navigation entries (there are 5) |
 | Keyboard wedge | the scan box has focus on arrival and gets it back after every scan |
 | WCAG 2.1 AA | axe finds no violations on any screen, light and dark, desktop and phone |
+| Names | no two buttons share an accessible name ("Record scan" submits, "Event log" is the tab), and only the visible nav is in the accessibility tree |
+| Layout | a toast never covers the top bar or the phone bottom nav; status ids, codes and times stay on one line, and the table scrolls inside its card, never the page |
 
 ## Scanning: places, shelves and commands
 

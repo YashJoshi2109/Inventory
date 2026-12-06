@@ -113,7 +113,7 @@ async function openPhone(browser: Browser): Promise<{ ctx: BrowserContext; page:
 async function phoneScan(page: Page, value: string) {
   await tab(page, "scan");
   await page.getByLabel("scan input").fill(value);
-  await page.getByRole("button", { name: "Log", exact: true }).click();
+  await page.getByRole("button", { name: "Record scan", exact: true }).click();
   await expect(page.locator("[data-scan-result]")).toBeVisible();
 }
 

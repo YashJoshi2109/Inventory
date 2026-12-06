@@ -14,7 +14,7 @@ const SIZES = [
   { name: "tablet-portrait", width: 820, height: 1180, touch: true },
   { name: "tablet-landscape", width: 1180, height: 820, touch: true },
 ];
-const TABS = ["scan", "status", "items", "log", "sync", "health"];
+const TABS = ["scan", "status", "items", "Event log", "sync", "health"];
 
 async function check(page: Page, label: string) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -65,7 +65,7 @@ for (const size of SIZES) {
     for (const t of TABS) {
       await tab(page, t);
       await page.waitForTimeout(250);
-      await shot(page, `pwa-${size.name}-${t}`);
+      await shot(page, `pwa-${size.name}-${t.toLowerCase().replace(" ", "-")}`);
       await check(page, `${size.name}/${t}`);
     }
     await ctx.close();

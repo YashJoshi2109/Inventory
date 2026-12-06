@@ -30,7 +30,7 @@ async function tab(page: Page, name: string) {
 }
 async function scan(page: Page, value: string) {
   await page.getByLabel("scan input").fill(value);
-  await page.getByRole("button", { name: "Log", exact: true }).click();
+  await page.getByRole("button", { name: "Record scan", exact: true }).click();
 }
 
 test("seeds a working ledger", async ({ page }) => {
@@ -111,7 +111,7 @@ test("an item scan still logs when the item master file is unreadable", async ({
   // Whatever the master says, the scan itself is recorded.
   await expect(page.getByText(/Logged/)).toBeVisible();
 
-  await tab(page, "log");
+  await tab(page, "Event log");
   await expect(page.getByRole("cell", { name: "00614141123452" }).first()).toBeVisible();
 });
 

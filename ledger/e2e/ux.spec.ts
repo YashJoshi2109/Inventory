@@ -1,6 +1,13 @@
 import { test, expect, type Page, type Request } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startHost, cleanup, type RunningHost } from "./fixtures.ts";
+
+/** Screenshots land in the repository's .playwright-mcp/ (gitignored). */
+const SHOTS = fileURLToPath(new URL("../../.playwright-mcp/", import.meta.url));
+mkdirSync(SHOTS, { recursive: true });
 
 /**
  * UX laws as acceptance checks, not slogans (docs/PLAN_UNIFIED_APP_2026-12.md,
@@ -35,6 +42,45 @@ async function isolate(page: Page) {
     return route.abort();
   });
   page.on("pageerror", (e) => { throw new Error(`uncaught page error: ${e.message}`); });
+}
+
+/** Reject with `message` if `work` takes longer than `ms`, so a stall fails fast and says where. */
+async function withDeadline<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Wait, by condition and never by the clock, until the screen is at rest:
+ * fonts loaded and no finite animation or transition still running (an
+ * infinite one, like a spinner or the brand glow, never settles and is
+ * ignored). Colours are then measured as a person sees them, not mid-fade.
+ *
+ * Polled on a timer rather than on animation frames: a frame-polled wait
+ * depends on the page painting, which is exactly what is in doubt when a run
+ * is stalling. And bounded, with a message that names the screen and what was
+ * still moving, so a stall is a clear failure in seconds, not a test timeout
+ * minutes later.
+ */
+async function settled(page: Page, screen: string, timeout = 10_000) {
+  try {
+    await page.waitForFunction(() => document.fonts.status === "loaded"
+      && document.getAnimations().every((a) =>
+        a.playState !== "running" || a.effect?.getTiming().iterations === Infinity),
+    undefined, { polling: 50, timeout });
+  } catch {
+    const moving = await page.evaluate(() => document.getAnimations()
+      .filter((a) => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity)
+      .map((a) => `${(a as CSSAnimation).animationName ?? (a as CSSTransition).transitionProperty ?? "animation"} on ${
+        ((a.effect as KeyframeEffect | null)?.target as Element | null)?.tagName ?? "?"}`))
+      .catch(() => ["(page did not answer)"]);
+    throw new Error(`${screen}: still animating after ${timeout} ms: ${moving.join(", ") || "nothing reported"}`);
+  }
 }
 
 async function login(page: Page, name = "yash") {
@@ -125,7 +171,7 @@ test("Fitts: primary actions are at least 44 px and stay put", async ({ page }) 
   expect(start!.height).toBeGreaterThanOrEqual(44);
   await login(page);
 
-  const logButton = page.getByRole("button", { name: "Log", exact: true });
+  const logButton = page.getByRole("button", { name: "Record scan", exact: true });
   const before = await logButton.boundingBox();
   expect(before!.height).toBeGreaterThanOrEqual(44);
   expect(before!.width).toBeGreaterThanOrEqual(44);
@@ -144,7 +190,7 @@ test("Fitts: primary actions are at least 44 px and stay put", async ({ page }) 
     expect(Math.abs(after![k] - before![k]), `Log button ${k}`).toBeLessThanOrEqual(1);
   }
 
-  for (const name of ["scan", "status", "items", "log", "sync", "health"]) {
+  for (const name of ["scan", "status", "items", "Event log", "sync", "health"]) {
     const box = await page.getByRole("button", { name, exact: true }).boundingBox();
     expect(box!.height, `nav ${name}`).toBeGreaterThanOrEqual(44);
   }
@@ -155,11 +201,115 @@ test("Fitts: primary actions are at least 44 px and stay put", async ({ page }) 
 
   // On a phone the same targets live in the bottom bar, each at least 44 px.
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const name of ["scan", "status", "items", "log", "sync", "health"]) {
+  for (const name of ["scan", "status", "items", "Event log", "sync", "health"]) {
     const box = await page.getByRole("button", { name, exact: true }).boundingBox();
     expect(box!.height, `mobile nav ${name}`).toBeGreaterThanOrEqual(44);
     expect(box!.width, `mobile nav ${name}`).toBeGreaterThanOrEqual(44);
     expect(box!.y + box!.height).toBeLessThanOrEqual(844);
+  }
+  expect(external).toEqual([]);
+});
+
+test("no two controls share a name, and only the visible nav is in the accessibility tree", async ({ page }) => {
+  await isolate(page);
+  await page.goto(host.url);
+  await login(page);
+  for (const vp of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(vp);
+    const where = `${vp.width}x${vp.height}`;
+    // The sidebar and the bottom bar are both in the DOM; exactly one is exposed.
+    await expect(page.getByRole("navigation", { name: "Main" }), where).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Record scan", exact: true }), where).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Event log", exact: true }), where).toHaveCount(1);
+    await expect(page.getByRole("button", { name: /^log$/i }), where).toHaveCount(0);
+    const names = await page.getByRole("button").evaluateAll((els) =>
+      els.map((el) => (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().toLowerCase()));
+    const dupes = names.filter((n, i) => n && names.indexOf(n) !== i);
+    expect(dupes, `${where}: buttons with the same name`).toEqual([]);
+  }
+  expect(external).toEqual([]);
+});
+
+/** True when two client rects overlap by more than a hairline. */
+function overlaps(a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number }) {
+  return a.x < b.x + b.width - 1 && b.x < a.x + a.width - 1
+    && a.y < b.y + b.height - 1 && b.y < a.y + a.height - 1;
+}
+
+test("a toast never covers the top bar or the bottom nav", async ({ page }) => {
+  await isolate(page);
+  await page.goto(host.url);
+  await login(page);
+  for (const vp of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }, { width: 820, height: 1180 }, { width: 390, height: 844 }]) {
+    const where = `${vp.width}x${vp.height}`;
+    await page.setViewportSize(vp);
+    await tab(page, "items");
+    await page.getByLabel("description").fill(`Toast probe ${where}`);
+    await page.getByRole("button", { name: "Register item", exact: true }).click();
+    const toast = page.getByText("Item registered.").last();
+    await expect(toast, where).toBeVisible();
+    await settled(page, `${where} toast`);              // measured at rest, not sliding in
+    // The toast's own card, not just its text.
+    const card = await toast.evaluate((el) => {
+      const box = (el.closest("[role=status]")?.parentElement ?? el).getBoundingClientRect();
+      return { x: box.x, y: box.y, width: box.width, height: box.height };
+    });
+    const header = await page.locator("header").first().boundingBox();
+    expect(overlaps(card, header!), `${where}: toast over the top bar`).toBe(false);
+    const nav = page.getByRole("navigation", { name: "Main" });
+    if (vp.width < 1024) {
+      const bar = await nav.boundingBox();
+      expect(overlaps(card, bar!), `${where}: toast over the bottom nav`).toBe(false);
+    }
+    expect(card.y + card.height, `${where}: toast off screen`).toBeLessThanOrEqual(vp.height);
+    if (vp.width === 1280) await page.screenshot({ path: join(SHOTS, "ledger-toast-after-1280.png") });
+    if (vp.width === 390) await page.screenshot({ path: join(SHOTS, "ledger-toast-after-390.png") });
+    await expect(toast).toBeHidden({ timeout: 10_000 });
+  }
+  expect(external).toEqual([]);
+});
+
+test("the status table keeps ids, statuses, codes and times on one line, scrolling inside its card", async ({ page }) => {
+  await isolate(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(host.url);
+  await login(page);
+  await tab(page, "items");
+  await page.getByLabel("description").fill("Wide status probe");
+  await page.getByLabel("gtin").fill("00614141999996");
+  await page.getByRole("button", { name: "Register item", exact: true }).click();
+  await tab(page, "scan");
+  for (const code of ["LOC-BACK-A1", "00614141999996"]) {
+    await page.getByLabel("scan input").fill(code);
+    await page.getByRole("button", { name: "Record scan", exact: true }).click();
+    await expect(page.locator("[data-scan-pending]")).toHaveCount(0);
+  }
+  await tab(page, "status");
+  await expect(page.locator("tbody tr").filter({ hasText: "on-shelf-LOC-BACK-A1" }).first()).toBeVisible();
+
+  for (const vp of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }, { width: 820, height: 1180 }]) {
+    await page.setViewportSize(vp);
+    const where = `${vp.width}x${vp.height}`;
+    const wrapped = await page.locator("tbody td").evaluateAll((cells) => cells
+      .filter((td) => ["Item", "Status", "Code", "Last seen"].includes(td.getAttribute("data-label") ?? ""))
+      .filter((td) => {
+        // Lines of text only: the status dot is a box of its own and sits mid-line.
+        const walker = document.createTreeWalker(td, NodeFilter.SHOW_TEXT);
+        const tops = new Set<number>();
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          if (!n.textContent?.trim()) continue;
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          for (const r of range.getClientRects()) tops.add(Math.round(r.top / 4));
+        }
+        return tops.size > 1;
+      })
+      .map((td) => `${td.getAttribute("data-label")}: ${td.textContent}`));
+    expect(wrapped, `${where}: cells broken across lines`).toEqual([]);
+    const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(pageOverflow, `${where}: the page scrolls sideways`).toBeLessThanOrEqual(0);
+    if (vp.width === 1280) await page.screenshot({ path: join(SHOTS, "ledger-status-after-1280.png") });
   }
   expect(external).toEqual([]);
 });
@@ -201,34 +351,30 @@ const VIEWPORTS = [
 ] as const;
 
 for (const vp of VIEWPORTS) for (const theme of ["light", "dark"] as const) {
-  test(`WCAG 2.1 AA: axe finds no violations on any screen (${vp.name}, ${theme})`, async ({ page }) => {
-    await page.setViewportSize({ width: vp.width, height: vp.height });
+  test(`WCAG 2.1 AA: axe finds no violations on any screen (${vp.name}, ${theme})`, async ({ page }) => {    await page.setViewportSize({ width: vp.width, height: vp.height });
     await isolate(page);
     await page.addInitScript((t) => { localStorage.setItem("ledger-theme", t); }, theme);
     await page.goto(host.url);
 
     const audit = async (screen: string) => {
-      // Let entry animations settle so colours are measured at rest. A fixed
-      // 400 ms was not always enough on a loaded CI runner: axe once caught the
-      // scan outcome card mid-fade and reported its text as low contrast.
-      await page.waitForTimeout(400);
-      await page.waitForFunction(() =>
-        document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity));
-      const result = await new AxeBuilder({ page })
-        .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-        .analyze();
-      const summary = result.violations.map((v) =>
-        `${screen}: ${v.id} (${v.impact}) x${v.nodes.length} — ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`);
-      expect(summary).toEqual([]);
+      await test.step(`axe: ${screen}`, async () => {
+        await settled(page, screen);
+        const result = await withDeadline(
+          new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze(),
+          20_000, `${screen}: axe did not finish in 20 s`);
+        const summary = result.violations.map((v) =>
+          `${screen}: ${v.id} (${v.impact}) x${v.nodes.length} — ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`);
+        expect(summary).toEqual([]);
+      });
     };
 
     await audit("name gate");
     await login(page);
     await page.getByLabel("scan input").fill("NOT-A-REAL-CODE-4");
-    await page.getByRole("button", { name: "Log", exact: true }).click();
+    await page.getByRole("button", { name: "Record scan", exact: true }).click();
     await expect(page.getByText(/no matching item/i)).toBeVisible();
     await audit("scan");
-    for (const name of ["status", "items", "log", "sync", "health"]) {
+    for (const name of ["status", "items", "Event log", "sync", "health"]) {
       await tab(page, name);
       await audit(name);
     }

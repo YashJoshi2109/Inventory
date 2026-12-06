@@ -93,6 +93,19 @@ export default defineConfig(({ mode }) => {
  * after the bundle with the exact file list and a hash of their bytes, so a
  * new build is a new service worker and an unchanged one is not.
  */
+/**
+ * Start the service worker's registration while index.html is still being
+ * parsed, before the 400 KB app bundle has downloaded and run. The sooner the
+ * worker installs and claims the page, the shorter the window after a first
+ * visit in which the phone cannot yet open the app offline. app/pwa.ts
+ * registers again (the same registration comes back) and watches for updates.
+ * The same guards as there: web origins only, never inside the desktop program.
+ */
+const EARLY_SW_REGISTER = [
+  "if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol) && !window.ledgerDesktop)",
+  " navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(function () {});",
+].join("");
+
 function phoneApp(): Plugin {
   let outDir = "";
   return {
@@ -118,7 +131,8 @@ function phoneApp(): Plugin {
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png" />
-    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />`,
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <script>${EARLY_SW_REGISTER}</script>`,
         );
     },
     closeBundle() {

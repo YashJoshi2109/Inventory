@@ -37,8 +37,8 @@ async function isolate(page: Page) {
   page.on("pageerror", (e) => { throw new Error(`uncaught page error: ${e.message}`); });
 }
 
-/** Tabs are lowercase; the scan submit button is "Log". exact:true keeps them apart. */
-async function tab(page: Page, name: "scan" | "status" | "items" | "log" | "health") {
+/** Tabs are named by their lowercase ids ("Event log" for the log); the scan submit button is "Record scan". */
+async function tab(page: Page, name: "scan" | "status" | "items" | "Event log" | "health") {
   await page.getByRole("button", { name, exact: true }).click();
 }
 
@@ -50,7 +50,7 @@ async function login(page: Page, name: string) {
 
 async function scan(page: Page, value: string) {
   await page.getByLabel("scan input").fill(value);
-  await page.getByRole("button", { name: "Log", exact: true }).click();
+  await page.getByRole("button", { name: "Record scan", exact: true }).click();
 }
 
 test("the whole inventory workflow runs with every external request blocked", async ({ page }) => {
