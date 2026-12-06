@@ -47,7 +47,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy import BigInteger, cast, func, select, text
-from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import CurrentUser
@@ -55,12 +57,12 @@ from app.core.config import settings
 from app.core.database import DbSession
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.security import decode_token
-from app.models.item import Item, ItemBarcode
+from app.models.item import Item
 from app.models.ledger import LedgerDevice, LedgerLocationMap, LedgerRow
 from app.models.location import Area, Location, LocationBarcode
 from app.models.user import User
 from app.repositories.user_repo import UserRepository
-from app.services import ledger_publisher
+from app.services import ledger_ingest, ledger_publisher, ledger_view
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/ledger", tags=["ledger relay"])
@@ -399,6 +401,11 @@ async def push_rows(request: Request, principal: PrincipalDep, session: DbSessio
                     duplicates += 1
                 else:
                     collisions.add(eid)
+    # The rows are committed before they are applied: a push never fails, or
+    # waits on a rollback, because ingest could not apply a row.
+    await session.commit()
+    if accepted:
+        await _ingest_pending(session)
     return {
         "device_id": device_id,
         "accepted": accepted,
@@ -417,6 +424,7 @@ async def pull_rows(
 ) -> dict[str, Any]:
     """Rows after a cursor, oldest first. The caller keeps `next_cursor` and asks again while `has_more`."""
     _limit(pull_limiter, principal.key)
+    await _ingest_pending(session)
     await _publish_pending(session)
     found = (await session.execute(
         select(LedgerRow).where(LedgerRow.id > since).order_by(LedgerRow.id).limit(limit + 1)
@@ -451,8 +459,29 @@ async def _publish_pending(session: AsyncSession) -> None:
             async with own.begin():
                 if await ledger_publisher.has_pending(own):
                     await ledger_publisher.deliver(own)
-    except Exception as exc:  # logged, never raised to a phone
+    except (SQLAlchemyError, ValueError, LookupError) as exc:  # logged, never raised to a phone
         log.warning("cloud ledger delivery before pull failed: %s", exc)
+
+
+async def _ingest_pending(session: AsyncSession) -> None:
+    """Apply other devices' new rows to Postgres, as the admin's switch says, in a transaction of its own.
+
+    Off by default (LEDGER_INGEST_ENABLED, the admin switch). A failure is
+    logged with its cause and never fails the push or pull that triggered it:
+    the rows stay in the relay, past nothing, and the next request or an
+    admin's "ingest now" takes them again.
+    """
+    if session.bind.dialect.name != "postgresql":
+        return
+    try:
+        async with AsyncSession(bind=session.bind, expire_on_commit=False) as own:
+            async with own.begin():
+                report = await ledger_ingest.run_configured(own)
+        if report is not None and report.errors:
+            log.warning("ledger ingest finished with %d row error(s); first: %s",
+                        len(report.errors), report.errors[0])
+    except (SQLAlchemyError, ValueError, LookupError) as exc:
+        log.exception("ledger ingest after a relay request failed: %s", exc)
 
 
 def _require_admin(principal: Principal) -> User:
@@ -620,12 +649,12 @@ async def activity(
         )).scalar_one_or_none()
         if focus is None:
             raise HTTPException(status_code=404, detail="no such item")
-        own = await _identifier_keys(session, [focus.id])
+        own = await ledger_view.identifier_keys(session, [focus.id])
         q = q.where(func.upper(cast(LedgerRow.row_json, JSONB)["value"].astext).in_(sorted(own)))
 
     found = (await session.execute(q)).scalars().all()
     rows = [(r, json.loads(r.row_json)) for r in found]
-    keys = await _identifier_keys(session, None, values=[d.get("value", "") for _, d in rows])
+    keys = await ledger_view.identifier_keys(session, None, values=[d.get("value", "") for _, d in rows])
     item_ids = set(keys.values())
     items = {
         i.id: i for i in (await session.execute(select(Item).where(Item.id.in_(item_ids)))).scalars().all()
@@ -661,35 +690,3 @@ async def activity(
         body["latest_whereabouts"] = next(
             (o for o, (_, d) in zip(out, rows) if _whereabouts(d)), None)
     return body
-
-
-async def _identifier_keys(
-    session: AsyncSession, item_ids: list[int] | None, values: list[str] | None = None,
-) -> dict[str, int]:
-    """Upper-cased identifier -> real cloud item id: ledger ids, barcodes, and barcodes as GTIN-14."""
-    out: dict[str, int] = {}
-    iq = select(Item.id, Item.ledger_item_id).where(Item.owner_id.is_(None))
-    bq = (select(ItemBarcode.item_id, ItemBarcode.barcode_value)
-          .join(Item, Item.id == ItemBarcode.item_id).where(Item.owner_id.is_(None)))
-    if item_ids is not None:
-        iq = iq.where(Item.id.in_(item_ids))
-        bq = bq.where(ItemBarcode.item_id.in_(item_ids))
-    elif values is not None:
-        wanted = {(v or "").strip().upper() for v in values if v}
-        if not wanted:
-            return out
-        iq = iq.where(func.upper(Item.ledger_item_id).in_(wanted))
-        # A GTIN-14 scan matches a barcode stored shorter, so barcodes are
-        # read whole when any scanned value is all digits.
-        if not any(w.isdigit() for w in wanted):
-            bq = bq.where(func.upper(ItemBarcode.barcode_value).in_(wanted))
-    for iid, lid in (await session.execute(iq)).all():
-        out.setdefault(lid.upper(), iid)
-    for iid, value in (await session.execute(bq)).all():
-        v = (value or "").strip().upper()
-        if v:
-            out.setdefault(v, iid)
-            g = ledger_publisher.gtin14(v)
-            if g:
-                out.setdefault(g, iid)
-    return out
