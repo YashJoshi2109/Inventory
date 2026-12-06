@@ -385,6 +385,40 @@ test("Fitts: the guide, the codes views and the print view keep every control at
   expect(external).toEqual([]);
 });
 
+test("Doherty and Fitts on the new flows: a count's summary in under 400 ms, every new control 44 px", async ({ page }) => {
+  await isolate(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(host.url);
+  await login(page);
+  for (const code of ["LOC-BACK-G6", "CMD-CYCLE-COUNT"]) await timedScan(page, code);
+  const done = await timedScan(page, "CMD-DONE");
+  expect(done.ackMs, "CMD-DONE acknowledged").toBeLessThan(400);
+  expect(done.doneMs, "count summary shown").toBeLessThan(400);
+  const summary = page.getByTestId("count-summary");
+  await expect(summary).toBeVisible();
+  for (const name of ["Finish count", "Keep counting"]) {
+    const box = await page.getByRole("button", { name, exact: true }).boundingBox();
+    expect(box!.height, name).toBeGreaterThanOrEqual(44);
+  }
+  await summary.getByRole("button", { name: "Finish count", exact: true }).click();
+
+  await tab(page, "items");
+  await page.getByRole("button", { name: "Relabel", exact: true }).click();
+  for (const label of ["The label it carries now", "Its new RFID tag or GTIN barcode", "Admin PIN"]) {
+    const box = await page.getByLabel(label).boundingBox();
+    expect(box!.height, label).toBeGreaterThanOrEqual(44);
+  }
+  await tab(page, "status");
+  for (const name of ["Item status", "Movement"]) {
+    const box = await page.getByRole("button", { name, exact: true }).boundingBox();
+    expect(box!.height, name).toBeGreaterThanOrEqual(44);
+  }
+  await page.getByRole("button", { name: "Movement", exact: true }).click();
+  const choose = await page.getByText("Choose a file").boundingBox();
+  expect(choose!.height).toBeGreaterThanOrEqual(44);
+  expect(external).toEqual([]);
+});
+
 test("Hick and Miller: no more than 7 top-level navigation entries", async ({ page }) => {
   await isolate(page);
   await page.goto(host.url);
@@ -502,10 +536,25 @@ for (const vp of VIEWPORTS) for (const theme of ["light", "dark"] as const) {
       await axeAudit(page, name, "main");
     }
     await tab(page, "items");
-    for (const view of ["Item codes", "Places", "Commands"]) {
+    for (const view of ["Relabel", "Item codes", "Places", "Commands"]) {
       await page.getByRole("button", { name: view, exact: true }).click();
       await axeAudit(page, `items: ${view}`, "main");
     }
+    await page.getByRole("button", { name: "Item master", exact: true }).click();
+    await page.getByLabel("description").fill(`Axe probe ${vp.name} ${theme}`);
+    await page.getByRole("button", { name: "Register item", exact: true }).click();
+    await page.getByRole("button", { name: /^ITM-/ }).first().click();
+    await audit("item detail");
+    await page.getByRole("button", { name: "Retire item", exact: true }).click();
+    await audit("item detail: retire form");
+    await page.getByRole("button", { name: "Keep it in use", exact: true }).click();
+    await tab(page, "status");
+    await page.getByRole("button", { name: "Movement", exact: true }).click();
+    await page.getByTestId("rfid-settings").locator("summary").click();
+    await audit("status: movement, settings open");
+    await page.getByRole("button", { name: "Item status", exact: true }).click();
+    await tab(page, "items");
+    await page.getByRole("button", { name: "Commands", exact: true }).click();
     await page.getByRole("button", { name: "Print command sheet" }).click();
     await axeAudit(page, "print: command sheet", "page");
     await page.getByRole("button", { name: "Shelf labels", exact: true }).click();
