@@ -30,7 +30,7 @@
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "typescript": "5.9.3",
-    "vitest": "4.1.12"
+    "vitest": "5.1.2"
   },
   "overrides": {
     "tar": "^8.1.3",
