@@ -356,7 +356,7 @@ async def test_published_rows_match_the_golden_file_the_ledger_reads(scratch, as
         {"kind": kind, "device_id": fixed(device), "event_id": fixed(eid), "row": json.loads(fixed(row))}
         for eid, device, kind, row in relay_rows(engine)
     ]
-    catalog = await run(asession, lp.location_catalog)
+    catalog = json.loads(fixed(json.dumps(await run(asession, lp.location_catalog))))
     body = json.dumps({"rows": rows, "catalog": catalog}, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
     if os.getenv("WRITE_LEDGER_GOLDEN") == "1":
         GOLDEN.parent.mkdir(parents=True, exist_ok=True)

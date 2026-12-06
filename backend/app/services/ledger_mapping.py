@@ -60,6 +60,7 @@ class HoldKind(StrEnum):
     RETIRED_ITEM = "retired_item"
     ID_COLLISION = "id_collision"
     POSSIBLE_DUPLICATE = "possible_duplicate"
+    FOREIGN_ITEM = "foreign_item"
     MALFORMED = "malformed"
     UNSUPPORTED = "unsupported"
     REVERSAL_BLOCKED = "reversal_blocked"
@@ -77,6 +78,12 @@ class Kind(StrEnum):
 CONTROL_TYPES = frozenset({"location", "command"})
 IDENTIFIER_TYPES_WITH_NO_STOCK_MEANING = frozenset({"observation"})
 DEFAULT_QUANTITY = Decimal(1)
+# The most units one ledger row may move; a larger qty= is held, not applied.
+MAX_ROW_QUANTITY = Decimal(10_000)
+# Row timestamps the ingester accepts: the lab's ledgers start in 2026; a
+# clock reset to 1970 or a value near year 9999 is not a time.
+EARLIEST_ROW_UTC = datetime(2000, 1, 1, tzinfo=timezone.utc)
+LATEST_ROW_UTC = datetime(2100, 1, 1, tzinfo=timezone.utc)
 QTY_KEY = "qty"
 AMEND_KEYS = ("set_location", "set_command", "set_value")
 
@@ -111,11 +118,17 @@ class Intent:
 
 
 def parse_utc(value: str) -> datetime | None:
-    """The contract's timestamp (YYYY-MM-DDTHH:MM:SSZ), or None. Never a guess at another format."""
+    """The contract's timestamp (YYYY-MM-DDTHH:MM:SSZ) inside the accepted years, or None.
+
+    Never a guess at another format. A date outside EARLIEST_ROW_UTC ..
+    LATEST_ROW_UTC (a reset clock, year 9999) is no date at all: arithmetic on
+    it, such as the ambiguity window, would overflow.
+    """
     try:
-        return datetime.strptime((value or "").strip(), CONTRACT_TS_FORMAT).replace(tzinfo=timezone.utc)
+        at = datetime.strptime((value or "").strip(), CONTRACT_TS_FORMAT).replace(tzinfo=timezone.utc)
     except ValueError:
         return None
+    return at if EARLIEST_ROW_UTC <= at < LATEST_ROW_UTC else None
 
 
 def note_keys(notes: str) -> dict[str, str]:
@@ -139,6 +152,8 @@ def row_quantity(notes: str) -> Decimal | Hold:
         return Hold(HoldKind.MALFORMED, f"qty={raw!r} is not a number")
     if not n.is_finite() or n <= 0:
         return Hold(HoldKind.MALFORMED, f"qty={raw!r} is not a positive quantity")
+    if n > MAX_ROW_QUANTITY:
+        return Hold(HoldKind.MALFORMED, f"qty={raw!r} is more than one scan may move ({MAX_ROW_QUANTITY})")
     return n
 
 
@@ -263,6 +278,8 @@ class Move:
     borrower: str | None = None
     # True when the event records a fact without changing a balance (a count).
     records_only: bool = False
+    # The stock-out a return brings back.
+    returns: str | None = None
 
 
 @dataclass(frozen=True)
@@ -274,13 +291,22 @@ def _held(stock: Mapping[int, Decimal]) -> dict[int, Decimal]:
     return {loc: n for loc, n in stock.items() if n > 0}
 
 
+@dataclass(frozen=True)
+class OpenCheckout:
+    """The item's latest applied stock-out that nothing has returned yet."""
+    event_id: str
+    from_location: int | None
+    quantity: Decimal
+
+
 def plan_move(verb: Verb, quantity: Decimal, stock: Mapping[int, Decimal], location: int | None,
-              last_out: int | None, user: str) -> Move | NoOp | Hold:
+              open_checkout: OpenCheckout | None, user: str) -> Move | NoOp | Hold:
     """The inventory event that carries out a scan, given the item's stock per shelf now.
 
-    ``location`` is the cloud location the row names (None when it names none),
-    ``last_out`` the shelf the item last left by a stock-out, for a return.
-    Never forces a negative balance and never picks one of several shelves.
+    ``location`` is the cloud location the row names (None when it names none);
+    ``open_checkout`` is what a return can bring back. Never forces a negative
+    balance, never picks one of several shelves, and never returns units that
+    were not checked out.
     """
     held = _held(stock)
     if verb is Verb.PLACE:
@@ -289,6 +315,11 @@ def plan_move(verb: Verb, quantity: Decimal, stock: Mapping[int, Decimal], locat
         if location in held:
             return NoOp("already on that shelf in the cloud")
         if not held:
+            # Placed while the cloud holds none: if it is out on loan, this is
+            # the loan coming back, and a later return has nothing left to bring.
+            if open_checkout is not None:
+                return Move(Kind.STOCK_IN, min(quantity, open_checkout.quantity), to_location=location,
+                            returns=open_checkout.event_id)
             return Move(Kind.STOCK_IN, quantity, to_location=location)
         if len(held) == 1:
             (src, n), = held.items()
@@ -316,10 +347,14 @@ def plan_move(verb: Verb, quantity: Decimal, stock: Mapping[int, Decimal], locat
                         f"checking out {quantity} but the cloud holds {held[src]} on that shelf")
         return Move(Kind.STOCK_OUT, quantity, from_location=src, borrower=user or None)
     if verb is Verb.RETURN:
-        dest = location if location is not None else last_out
+        if open_checkout is None:
+            return Hold(HoldKind.NO_SHELF,
+                        "returned, but the cloud has no checked-out units of it to bring back")
+        dest = location if location is not None else open_checkout.from_location
         if dest is None:
             return Hold(HoldKind.NO_SHELF, "returned, but no shelf is known to return it to")
-        return Move(Kind.STOCK_IN, quantity, to_location=dest)
+        return Move(Kind.STOCK_IN, min(quantity, open_checkout.quantity), to_location=dest,
+                    returns=open_checkout.event_id)
     if verb is Verb.MISSING:
         return Hold(HoldKind.MISSING,
                     "counted missing: the cloud never removes stock on a ledger 'missing' by itself")

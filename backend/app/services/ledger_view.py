@@ -71,12 +71,18 @@ def voided_ids(log_rows: Iterable[Row]) -> set[str]:
     return voided
 
 
-def latest_stock(log_rows: Iterable[Row], voided: set[str] | None = None) -> dict[str, dict[str, Decimal]]:
-    """Latest stock row per item value -> its per-shelf balance."""
+def latest_stock(log_rows: Iterable[Row], cloud: str,
+                 voided: set[str] | None = None) -> dict[str, dict[str, Decimal]]:
+    """Latest stock row per item value -> its per-shelf balance, from the cloud device only.
+
+    Only the cloud counts units, so a stock row any other device wrote (a
+    future-dated one would otherwise pin a balance forever) is ignored, as
+    ledger/core/stock.ts ignores it.
+    """
     skip = voided or set()
     out: dict[str, dict[str, Decimal]] = {}
     for row in sorted(log_rows, key=event_order):
-        if row.get("event_id") in skip:
+        if row.get("event_id") in skip or row.get("device_id") != cloud:
             continue
         balance = pub.on_hand_of(dict(row))
         if balance is not None:
@@ -188,7 +194,7 @@ async def resync_check(session: AsyncSession) -> dict[str, Any]:
                                                  await pub.on_hand_now(session, item.id, look))
     items_rows, log_rows = await _relay(session)
     voided = voided_ids(log_rows)
-    diffs = compare(expected, latest_items(items_rows), latest_stock(log_rows, voided))
+    diffs = compare(expected, latest_items(items_rows), latest_stock(log_rows, cloud, voided))
     held_adds = {r["item_id"] for r in items_rows if r.get("action") == "add"} - set(expected)
     status = await pub.outbox_status(session)
     return {
@@ -266,7 +272,7 @@ async def whereabouts(session: AsyncSession, item_ids: list[int]) -> dict[int, d
     for iid in item_ids:
         found = by_item.get(iid, [])
         w = latest_whereabouts(found, voided, cloud)
-        balance = latest_stock(found, voided)
+        balance = latest_stock(found, cloud, voided)
         bal = next(iter(balance.values()), None) if balance else None
         out[iid] = {
             "whereabouts": None if w is None else {**asdict(w),

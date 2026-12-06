@@ -62,13 +62,14 @@ def test_a_row_may_carry_its_own_count():
     assert isinstance(got, m.Intent) and got.quantity == Decimal(3)
 
 
-@pytest.mark.parametrize("notes", ["qty=0", "qty=-2", "qty=many", "qty=NaN", "qty=Infinity"])
+@pytest.mark.parametrize("notes", ["qty=0", "qty=-2", "qty=many", "qty=NaN", "qty=Infinity", "qty=10001"])
 def test_a_bad_count_is_held_not_guessed(notes):
     got = m.classify_log_row(row(command_context="place", location_context="LOC-A1", notes=notes))
     assert isinstance(got, Hold) and got.kind is HoldKind.MALFORMED
 
 
-@pytest.mark.parametrize("ts", ["", "2026-12-06 10:00:00", "2026-12-06T10:00:00+00:00", "yesterday"])
+@pytest.mark.parametrize("ts", ["", "2026-12-06 10:00:00", "2026-12-06T10:00:00+00:00", "yesterday",
+                                "9999-12-31T23:59:59Z", "0001-01-01T00:00:00Z", "1970-01-01T00:00:00Z"])
 def test_a_timestamp_outside_the_contract_is_held(ts):
     got = m.classify_log_row(row(datetime_utc=ts, command_context="place", location_context="LOC-A1"))
     assert isinstance(got, Hold) and got.kind is HoldKind.MALFORMED
@@ -177,11 +178,33 @@ def test_checkout_takes_from_the_one_shelf_with_the_borrower_and_never_goes_nega
     assert isinstance(short, Hold) and short.kind is HoldKind.INSUFFICIENT_STOCK
 
 
-def test_return_goes_back_to_the_shelf_it_last_left_or_is_held():
-    assert plan(Verb.RETURN, {}, last_out=A) == Move(Kind.STOCK_IN, Decimal(1), to_location=A)
-    assert plan(Verb.RETURN, {}, loc=B, last_out=A).to_location == B
+def test_return_brings_back_an_open_checkout_only():
+    out = m.OpenCheckout("PHONE1-000003", A, Decimal(1))
+    assert plan(Verb.RETURN, {}, last_out=out) == Move(Kind.STOCK_IN, Decimal(1), to_location=A,
+                                                       returns="PHONE1-000003")
+    assert plan(Verb.RETURN, {}, loc=B, last_out=out).to_location == B
+    # Never more than was checked out.
+    assert plan(Verb.RETURN, {}, last_out=out, q=Decimal(5)).quantity == Decimal(1)
+    # No applied, unreturned check-out: nothing to bring back, so nothing is invented.
     got = plan(Verb.RETURN, {})
     assert isinstance(got, Hold) and got.kind is HoldKind.NO_SHELF
+    shelfless = plan(Verb.RETURN, {}, last_out=m.OpenCheckout("X-000001", None, Decimal(1)))
+    assert isinstance(shelfless, Hold) and shelfless.kind is HoldKind.NO_SHELF
+
+
+def test_placing_an_item_out_on_loan_brings_the_loan_back():
+    out = m.OpenCheckout("DESK1-000002", A, Decimal(1))
+    assert plan(Verb.PLACE, {}, loc=C, last_out=out) == Move(Kind.STOCK_IN, Decimal(1), to_location=C,
+                                                             returns="DESK1-000002")
+    assert plan(Verb.PLACE, {}, loc=C) == Move(Kind.STOCK_IN, Decimal(1), to_location=C)
+
+
+def test_only_the_clouds_stock_rows_count_in_the_resync_view():
+    from app.services.ledger_view import latest_stock
+    real = pub.stock_row("INV-X-000009", "INV-X", 9, T, "ITM-X-0001", {"LOC-A1": Decimal(3)}, "pcs")
+    forged = pub.stock_row("PHONE1-000009", "PHONE1", 9, T + timedelta(days=365), "ITM-X-0001",
+                           {"LOC-Z9": Decimal(99)}, "pcs")
+    assert latest_stock([real, forged], "INV-X") == {"ITM-X-0001": {"LOC-A1": Decimal(3)}}
 
 
 def test_missing_never_removes_stock_by_itself():

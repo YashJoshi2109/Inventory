@@ -480,7 +480,7 @@ async def _ingest_pending(session: AsyncSession, *, trigger: str) -> None:
         if report is not None and report.errors:
             log.warning("ledger ingest finished with %d row error(s); first: %s",
                         len(report.errors), report.errors[0])
-    except (SQLAlchemyError, ValueError, LookupError) as exc:
+    except Exception as exc:  # noqa: BLE001 -- a phone's push or pull must never fail on ingest
         log.exception("ledger ingest after a relay request failed: %s", exc)
 
 

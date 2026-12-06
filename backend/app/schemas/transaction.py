@@ -1,10 +1,24 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
 from app.schemas.common import OrmBase
+
+# Inventory events whose source starts with this were applied from another
+# device's ledger row (app/services/ledger_ingest.py) and are never published
+# back to the relay. A client must not be able to claim it.
+LEDGER_SOURCE_PREFIX = "ledger"
+
+
+def _client_source(value: str) -> str:
+    if value.strip().lower().startswith(LEDGER_SOURCE_PREFIX):
+        raise ValueError(f"source may not start with {LEDGER_SOURCE_PREFIX!r}: reserved for ledger rows")
+    return value
+
+
+ClientSource = Annotated[str, AfterValidator(_client_source)]
 
 
 class StockInRequest(OrmBase):
@@ -16,7 +30,7 @@ class StockInRequest(OrmBase):
     reference: str | None = None
     notes: str | None = None
     scan_session_id: str | None = None
-    source: str = "scan"
+    source: ClientSource = "scan"
 
 
 class StockOutRequest(OrmBase):
@@ -29,7 +43,7 @@ class StockOutRequest(OrmBase):
     borrower: str | None = None
     notes: str | None = None
     scan_session_id: str | None = None
-    source: str = "scan"
+    source: ClientSource = "scan"
     override_negative: bool = False  # requires MANAGER+ role
 
 
@@ -77,7 +91,7 @@ class BarcodeScanApplyRequest(OrmBase):
     notes: str | None = None
     override_negative: bool = False
     scan_session_id: str | None = None
-    source: str = "scan"
+    source: ClientSource = "scan"
 
     @model_validator(mode="after")
     def validate_transfer_destination(self) -> "BarcodeScanApplyRequest":
@@ -175,7 +189,7 @@ class SmartApplyRequest(OrmBase):
     quantity: Decimal = Field(default=Decimal("1"), gt=0)
     notes: str | None = None
     scan_session_id: str | None = None
-    source: str = "smart_scan"
+    source: ClientSource = "smart_scan"
     dry_run: bool = False
     source_location_id: int | None = None  # required when dry_run=False and action=transfer with multiple candidates
     force_action: Literal["stock_in", "stock_out", "transfer"] | None = None  # user override of auto-detection

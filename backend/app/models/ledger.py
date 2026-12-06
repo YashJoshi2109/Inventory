@@ -159,12 +159,24 @@ class LedgerIngest(Base):
         Integer, ForeignKey("ledger_review.id", ondelete="SET NULL"), nullable=True
     )
     target_event_id: Mapped[str | None] = mapped_column(String(80))
+    returns_event_id: Mapped[str | None] = mapped_column(String(80))
     occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     command: Mapped[str] = mapped_column(String(16), nullable=False, default="", server_default="")
     location_code: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
     actor: Mapped[str] = mapped_column(String(100), nullable=False, default="", server_default="")
     quantity: Mapped[Decimal | None] = mapped_column(Numeric(12, 4))
     processed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class LedgerReversal(Base):
+    """An inventory event undone by a void or a conflict resolution. At most once (migration 018)."""
+    __tablename__ = "ledger_reversals"
+
+    target_event_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    reversal_event_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
