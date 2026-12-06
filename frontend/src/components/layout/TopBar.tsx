@@ -8,6 +8,7 @@ import { useAuthStore } from "@/store/auth";
 import { dashboardApi } from "@/api/dashboard";
 import { useThemeStore } from "@/store/theme";
 import { ProfessorCard } from "./ProfessorCard";
+import { TwoWaySyncControl } from "./TwoWaySyncControl";
 
 const titles: Record<string, string> = {
   "/dashboard":    "Dashboard",
@@ -110,6 +111,8 @@ export function TopBar() {
           />
         </div>
       </form>
+
+      <TwoWaySyncControl variant="bar" />
 
       <ThemeToggle theme={theme} onToggle={toggle} />
 

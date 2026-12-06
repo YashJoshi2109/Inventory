@@ -70,3 +70,134 @@ export function describeLedgerRow(r: LedgerActivityRow): string {
   if (r.event_type === "observation") return place ? `Seen by an RFID reader in ${place}` : "Seen by an RFID reader";
   return "Scanned, no shelf given";
 }
+
+// -- two-way sync (backend app/api/v1/ledger_sync.py) ------------------------------------
+
+export type IngestMode = "off" | "dry_run" | "on";
+
+export interface IngestReport {
+  dry_run: boolean;
+  started_at: string;
+  finished_at: string;
+  rows_seen: number;
+  applied: number;
+  noop: number;
+  held: number;
+  skipped: number;
+  reversed: number;
+  voided: number;
+  waiting: number;
+  items_created: number;
+  items_revised: number;
+  reviews_opened: number;
+  retried: number;
+  cursor: number;
+  errors: string[];
+  changes: string[];
+}
+
+export interface IngestState {
+  enabled: boolean;
+  mode: IngestMode;
+  forced_off: boolean;
+  env_default: string;
+  changed_by: string | null;
+  changed_at: string | null;
+  last_ingest_at: string | null;
+  last_run: IngestReport | null;
+  last_dry_run: IngestReport | null;
+  open_reviews: number;
+  held_rows: number;
+}
+
+export type ReviewKind =
+  | "conflict" | "unknown_item" | "unknown_location" | "ambiguous_shelf" | "insufficient_stock"
+  | "no_shelf" | "count_mismatch" | "missing" | "retired_item" | "id_collision" | "possible_duplicate"
+  | "malformed" | "unsupported" | "reversal_blocked";
+
+export interface ReviewEvent {
+  event_id: string;
+  device_id: string;
+  user: string;
+  datetime_utc: string;
+  event_type: string;
+  value: string;
+  location_context: string;
+  command_context: string;
+}
+
+export interface Review {
+  id: number;
+  kind: ReviewKind;
+  status: "open" | "resolved" | "dismissed";
+  detail: string;
+  created_at: string;
+  resolved_at: string | null;
+  resolution: Record<string, unknown> | null;
+  item: { id: number; sku: string | null; name: string | null } | null;
+  events: ReviewEvent[];
+}
+
+export interface ResyncDifference {
+  item_id: string;
+  sku: string;
+  field: string;
+  cloud: string;
+  ledger: string;
+}
+
+export interface ResyncCheck {
+  cloud_device_id: string;
+  checked_at: string;
+  real_items: number;
+  ledger_items: number;
+  differences_total: number;
+  differences: ResyncDifference[];
+  ledger_only_items: string[];
+  outbox_pending: number;
+  outbox_stuck: number;
+  in_sync: boolean;
+}
+
+export interface Whereabouts {
+  whereabouts: {
+    status: "on-shelf" | "checked-out" | "returned" | "missing";
+    location: string;
+    location_label: string | null;
+    user: string;
+    device_id: string;
+    event_id: string;
+    datetime_utc: string;
+    from_cloud: boolean;
+  } | null;
+  conflict: boolean;
+  ledger_on_hand: Record<string, string> | null;
+}
+
+export const syncApi = {
+  ingestState: () => apiClient.get<IngestState>("/ledger/cloud/ingest").then((r) => r.data),
+  setIngestMode: (mode: IngestMode) =>
+    apiClient.put<IngestState>("/ledger/cloud/ingest", { mode }).then((r) => r.data),
+  runIngest: (dryRun: boolean) =>
+    apiClient.post<IngestReport>("/ledger/cloud/ingest/run", { dry_run: dryRun }).then((r) => r.data),
+  reviews: (status: Review["status"] = "open") =>
+    apiClient.get<{ reviews: Review[] }>("/ledger/cloud/review", { params: { status } }).then((r) => r.data.reviews),
+  resolve: (id: number, keepEventId: string) =>
+    apiClient.post<{ voids: string[] }>(`/ledger/cloud/review/${id}/resolve`, { keep_event_id: keepEventId })
+      .then((r) => r.data),
+  retry: (id: number) => apiClient.post<{ report: IngestReport }>(`/ledger/cloud/review/${id}/retry`).then((r) => r.data),
+  dismiss: (id: number, voidOnDevices: boolean) =>
+    apiClient.post<{ voids: string[] }>(`/ledger/cloud/review/${id}/dismiss`, { void: voidOnDevices })
+      .then((r) => r.data),
+  resyncCheck: () => apiClient.get<ResyncCheck>("/ledger/cloud/resync-check").then((r) => r.data),
+  whereabouts: (itemIds: number[]) =>
+    apiClient.get<{ items: Record<string, Whereabouts> }>("/ledger/whereabouts", {
+      params: { item_ids: itemIds.join(",") },
+    }).then((r) => r.data.items),
+};
+
+/** The server's reason for a refusal, or a fallback. */
+export function apiDetail(e: unknown, fallback: string): string {
+  const detail = (e as { response?: { data?: { detail?: unknown } } }).response?.data?.detail;
+  return typeof detail === "string" ? detail : fallback;
+}
