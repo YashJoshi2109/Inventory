@@ -16,7 +16,15 @@ export function Table({
 }: HTMLAttributes<HTMLTableElement> & { stack?: boolean; caption?: ReactNode }) {
   return (
     <div className={cn("glass rounded-2xl overflow-hidden", className)}>
-      <div className={cn(!stack && "overflow-x-auto")}>
+      {/* A wide table scrolls sideways inside its card, never the page. A
+          stacking table only needs that from md up, where it is a table. The
+          scroller is focusable so a keyboard can scroll it (WCAG 2.1.1). */}
+      <div
+        className={cn(stack ? "md:overflow-x-auto" : "overflow-x-auto", "ui-focus")}
+        tabIndex={0}
+        role={typeof caption === "string" ? "region" : undefined}
+        aria-label={typeof caption === "string" ? caption : undefined}
+      >
         <table role="table" className={cn("w-full text-sm", stack && "ui-table-stack")} {...rest}>
           {caption && <caption className="sr-only">{caption}</caption>}
           {children}

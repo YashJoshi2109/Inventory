@@ -85,9 +85,9 @@ export function StatusTable({
           <TBody>
             {status.rows.map((r) => (
               <TR key={r.item_id} tone={r.status === "conflict" ? "danger" : undefined}>
-                <TD label="Item" mono>{r.item_id}</TD>
+                <TD label="Item" mono className="md:whitespace-nowrap">{r.item_id}</TD>
                 <TD label="Description">{r.description || <Dash />}</TD>
-                <TD label="Status">
+                <TD label="Status" className="md:whitespace-nowrap">
                   <span className="inline-flex items-center gap-2">
                     <span
                       aria-hidden="true"
@@ -97,7 +97,7 @@ export function StatusTable({
                     {r.status_label}
                   </span>
                 </TD>
-                <TD label="Code" mono>{r.status}</TD>
+                <TD label="Code" mono className="md:whitespace-nowrap">{r.status}</TD>
                 <TD label="Confidence">
                   {/* No event, no confidence: a never-seen item says nothing, not "low". */}
                   {r.last_event_id && r.confidence
@@ -110,7 +110,7 @@ export function StatusTable({
                   )}
                 </TD>
                 <TD label="Source">{r.source || <Dash />}</TD>
-                <TD label="Last seen" mono>{r.last_seen_utc || <Dash text="never" />}</TD>
+                <TD label="Last seen" mono className="md:whitespace-nowrap">{r.last_seen_utc || <Dash text="never" />}</TD>
                 <TD label="By">{r.last_user || <Dash />}</TD>
               </TR>
             ))}
