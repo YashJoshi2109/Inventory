@@ -12,6 +12,7 @@ import { LedgerService } from "../ledgerService.ts";
 import { CloudSync, type KeyValueStore } from "../cloudSync.ts";
 import { DEFAULT_CONFIG } from "../types.ts";
 import { MemoryLedgerStore } from "../../store/memory.ts";
+import { explainScan } from "../scanGuide.ts";
 
 const golden = JSON.parse(readFileSync(new URL("../../fixtures/cloud/relay_rows.json", import.meta.url), "utf8")) as {
   rows: { kind: string; device_id: string; event_id: string; row: Record<string, string> }[];
@@ -103,6 +104,23 @@ describe("a fresh phone and the cloud's inventory", () => {
     const again = phone(relay, kv);
     expect(again.service.classify("LOC:A1")).toEqual({ kind: "location", value: "LOC-A1" });
     expect(again.service.labelFor("LOC-A1")).toBe("Shelf A1 (Woolf Hall SEAR Lab)");
+  });
+
+  it("Test a scan recognises the cloud's places, in either printed form, once they are pulled", async () => {
+    const relay = new CloudRelay();
+    const { service } = phone(relay);
+    expect(await explainScan(service, "LOC-A1")).toMatchObject({ recognised: false });
+    expect(await explainScan(service, "LOC:A1")).toMatchObject({ kind: "location", recognised: false });
+    await service.connectCloud("maria", "pw", "Maria's phone");
+    await service.syncCloud();
+    for (const raw of ["LOC-A1", "LOC:A1", "loc:a1"]) {
+      expect(await explainScan(service, raw), raw).toMatchObject({
+        kind: "location", value: "LOC-A1", recognised: true,
+        title: "Shelf or place: Shelf A1 (Woolf Hall SEAR Lab)",
+      });
+    }
+    // Explaining records nothing.
+    expect((await service.getEvents()).filter((e) => e.device_id === "INVPHONE01")).toEqual([]);
   });
 
   it("places a cloud item by its label and pushes the scan for the cloud to see", async () => {

@@ -67,13 +67,17 @@ export const COMMAND_IDLE_SECONDS = 300;
  * A scanned value as a location code. The cloud app prints its shelf labels
  * as `LOC:A1` (a colon); the ledger's grammar, and every printed lab label, is
  * `LOC-A1` (manual section 2.2). Both mean the same code, so the colon form is
- * read as the hyphen form here, in one place. Anything else is returned
- * upper-cased and otherwise unchanged.
+ * read as the hyphen form here, in one place: the scanner, the catalog merge
+ * and "Test a scan" (core/codes.ts legacyLocationAlias) all call this.
+ * `LOC:LOC-BACK-A1` is `LOC-BACK-A1`, not `LOC-LOC-BACK-A1`. Anything else is
+ * returned upper-cased and otherwise unchanged.
  */
 export function canonicalLocationCode(raw: string): string {
   const v = (raw ?? "").trim().toUpperCase();
-  const m = /^LOC:([A-Z0-9][A-Z0-9:-]*)$/.exec(v);
-  return m ? `LOC-${m[1].replace(/:/g, "-")}` : v;
+  const m = /^LOC:\s*([A-Z0-9][A-Z0-9:-]*)$/.exec(v);
+  if (!m) return v;
+  const rest = m[1].replace(/:/g, "-");
+  return rest.startsWith("LOC-") ? rest : `LOC-${rest}`;
 }
 
 /**

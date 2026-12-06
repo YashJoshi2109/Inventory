@@ -27,7 +27,7 @@ import { encodeCode128, encodeGs1128, isCode128Encodable, type Code128Symbol } f
 import { encodeQr, qrFits, type QrSymbol } from "./qr.ts";
 import { normalizeGtin, parseGs1 } from "./gs1.ts";
 import { decodeEpc, looksLikeEpc } from "./epc.ts";
-import { COMMAND_CODES, COMMAND_IDLE_SECONDS, type CommandVerb } from "./locations.ts";
+import { COMMAND_CODES, COMMAND_IDLE_SECONDS, canonicalLocationCode, type CommandVerb } from "./locations.ts";
 
 /** The resolver domain the cloud app prints in its item QR codes. Text on a label; never requested. */
 export const DIGITAL_LINK_BASE = "https://rfid.uta.edu";
@@ -89,14 +89,14 @@ export function commandSheetIsComplete(): boolean {
 /**
  * The cloud app printed its shelf labels as `LOC:A1` (a colon) before the
  * ledger's grammar settled on `LOC-A1`. Returns the ledger form for a legacy
- * label, or null when `raw` is not one. One function, so the scanner and
- * "Test a scan" read the old labels the same way.
+ * label, or null when `raw` is not one. The reading itself is
+ * core/locations.ts canonicalLocationCode, so the scanner and "Test a scan"
+ * read the old labels the same way.
  */
 export function legacyLocationAlias(raw: string): string | null {
-  const m = /^LOC:\s*([A-Z0-9][A-Z0-9-]*)$/i.exec((raw ?? "").trim());
-  if (!m) return null;
-  const rest = m[1].toUpperCase();
-  return rest.startsWith("LOC-") ? rest : `LOC-${rest}`;
+  const v = (raw ?? "").trim().toUpperCase();
+  const code = canonicalLocationCode(v);
+  return code !== v ? code : null;
 }
 
 // -- item identifier shapes -----------------------------------------------------------

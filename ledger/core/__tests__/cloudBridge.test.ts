@@ -17,6 +17,7 @@ import { buildRegistry } from "../registry.ts";
 import {
   LAB_LOCATIONS, canonicalLocationCode, mergeLocationCatalog, type LocationCatalog,
 } from "../locations.ts";
+import { legacyLocationAlias } from "../codes.ts";
 
 interface Golden { rows: Omit<CloudRow, "cursor">[]; catalog: LocationCatalog }
 const golden: Golden = JSON.parse(
@@ -36,6 +37,19 @@ describe("location codes the cloud prints", () => {
     expect(canonicalLocationCode("LOC-ZONE-A")).toBe("LOC-ZONE-A");
     expect(canonicalLocationCode("E280111222233344440027")).toBe("E280111222233344440027");
     expect(canonicalLocationCode("LOC:")).toBe("LOC:");
+    expect(canonicalLocationCode("LOC:LOC-BACK-A1")).toBe("LOC-BACK-A1");
+    expect(canonicalLocationCode("LOC: A1")).toBe("LOC-A1");
+    expect(canonicalLocationCode("LOC:A 1")).toBe("LOC:A 1");
+  });
+
+  it("is the one reading of a legacy label: Test a scan's legacyLocationAlias agrees on every form", () => {
+    for (const raw of ["LOC:A1", " loc:a1 ", "LOC:LOC-BACK-A1", "loc:back:a1", "LOC: A1"]) {
+      expect(legacyLocationAlias(raw), raw).toBe(canonicalLocationCode(raw));
+    }
+    for (const raw of ["LOC-A1", "LOC:", "LOC:A 1", "E280111222233344440027", "CMD-DONE"]) {
+      expect(legacyLocationAlias(raw), raw).toBeNull();
+      expect(canonicalLocationCode(raw)).toBe(raw.trim().toUpperCase());
+    }
   });
 
   it("merges the cloud's places under the printed ones, never over them", () => {
