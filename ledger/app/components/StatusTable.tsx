@@ -90,7 +90,7 @@ export function StatusTable({
       ) : (
         <Table stack caption="Derived status of every item">
           <THead>
-            <TH>Item</TH><TH>Description</TH><TH>Status</TH><TH>On hand</TH><TH>Code</TH>
+            <TH>Item</TH><TH>Description</TH><TH>Status</TH><TH>Code</TH><TH>On hand</TH>
             <TH>Confidence</TH><TH>Source</TH><TH>Last seen</TH><TH>By</TH>
           </THead>
           <TBody>
@@ -108,10 +108,10 @@ export function StatusTable({
                     {r.status_label}
                   </span>
                 </TD>
+                <TD label="Code" mono className="md:whitespace-nowrap">{r.status}</TD>
                 <TD label="On hand">
                   <OnHand balance={status.stock[r.item_id]} />
                 </TD>
-                <TD label="Code" mono className="md:whitespace-nowrap">{r.status}</TD>
                 <TD label="Confidence">
                   {/* No event, no confidence: a never-seen item says nothing, not "low". */}
                   {r.last_event_id && r.confidence
