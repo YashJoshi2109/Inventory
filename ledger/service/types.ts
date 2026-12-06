@@ -255,7 +255,7 @@ export interface CloudSyncStatus {
    * data/synced/cloud/, so the page knows to take them in without a request.
    */
   generation?: number;
-  /** Desktop: what the last connect or disconnect did, in a sentence. */
+  /** What the last disconnect did (and, on the desktop, the last connect), in a sentence. */
   notice?: string | null;
 }
 
@@ -293,7 +293,7 @@ export type ImportRows = (rows: { items: ItemRow[]; events: EventRow[] }) => Pro
 export interface CloudChannel {
   status(): CloudSyncStatus;
   connect(username: string, password: string, label: string): Promise<CloudSyncStatus>;
-  /** Forget the token here (a phone), or revoke it at the relay and forget it (the desktop). */
+  /** Revoke the token at the relay with the token itself, then forget it here, even when the relay cannot be reached. */
   disconnect(): void | Promise<void>;
   sync(local: { items: ItemRow[]; events: EventRow[] }, importRows: ImportRows): Promise<CloudSyncReport>;
   /**

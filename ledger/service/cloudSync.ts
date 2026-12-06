@@ -114,6 +114,8 @@ export class CloudSync implements CloudChannel {
   private readonly key: string;
   private inflight: Promise<CloudSyncReport> | null = null;
   private requests = 0;
+  /** What the last disconnect did, in a sentence; cleared by a connect. */
+  private notice: string | null = null;
 
   constructor(opts: CloudSyncOptions) {
     this.base = opts.baseUrl.replace(/\/+$/, "");
@@ -158,6 +160,7 @@ export class CloudSync implements CloudChannel {
       lastError: s.lastError,
       cursor: s.cursor,
       requests: this.requests,
+      notice: this.notice,
     };
   }
 
@@ -203,12 +206,22 @@ export class CloudSync implements CloudChannel {
       body: JSON.stringify({ device_id: this.deviceId, label: label.trim() }),
     });
     this.save({ token: String(device.token), label: String(device.label ?? label), lastError: null });
+    this.notice = null;
     return this.status();
   }
 
-  /** Forget the device token here. The rows already pushed stay in the cloud. */
-  disconnect(): void {
-    this.save({ token: "", lastError: null });
+  /**
+   * The phone's Disconnect: revoke this device's token at the relay with the
+   * token itself, then forget it here, and say which of the two happened, in
+   * the desktop's words. Forgetting the token alone left the device active in
+   * the cloud, so anyone holding a copy of the token could still push as it.
+   */
+  async disconnect(): Promise<void> {
+    const r = await this.revoke();
+    this.notice = r.revoked
+      ? "Cloud sync is off. The cloud revoked this phone's token; the rows it already sent stay there."
+      : `Cloud sync is off here, but the cloud could not revoke the token (${r.error}). `
+        + `An admin can revoke ${this.deviceId} in the cloud.`;
   }
 
   /**

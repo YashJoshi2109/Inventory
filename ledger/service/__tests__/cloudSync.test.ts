@@ -21,7 +21,7 @@ interface Held { id: number; kind: string; device_id: string; event_id: string; 
 /** The relay's rules, in memory. */
 class FakeRelay {
   rows: Held[] = [];
-  devices = new Map<string, { token: string; user: string }>();
+  devices = new Map<string, { token: string; user: string; revoked?: boolean }>();
   pushes = 0;
   down = false;
 
@@ -32,7 +32,7 @@ class FakeRelay {
     const auth = String((init.headers as Record<string, string>)?.Authorization ?? "").replace("Bearer ", "");
     const body = init.body ? JSON.parse(String(init.body)) : null;
     const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status });
-    const device = [...this.devices].find(([, d]) => d.token === auth)?.[0];
+    const device = [...this.devices].find(([, d]) => d.token === auth && !d.revoked)?.[0];
 
     if (path === "/auth/login" && init.method === "POST") {
       return body.password === "pw" ? json(200, { access_token: `jwt:${body.username}` }) : json(401, { detail: "Incorrect username or password" });
@@ -44,6 +44,14 @@ class FakeRelay {
       return json(201, { device_id: body.device_id, label: body.label, token });
     }
     if (!device && !auth.startsWith("jwt:")) return json(401, { detail: "Unknown or revoked device token" });
+    const revoke = /^\/ledger\/devices\/([^/]+)$/.exec(path);
+    if (revoke && init.method === "DELETE") {
+      // As the backend: a device token may revoke only its own device.
+      const id = decodeURIComponent(revoke[1]);
+      if (id !== device) return json(403, { detail: "a device token may revoke only its own device" });
+      this.devices.get(id)!.revoked = true;
+      return new Response(null, { status: 204 });
+    }
     if (path === "/ledger/devices") {
       const files: Record<string, Record<string, { rows: number; last_seq: number }>> = {};
       for (const r of this.rows) {
@@ -211,6 +219,62 @@ describe("CloudSync: two phones through the relay", () => {
     expect(a.cloud.status()).toMatchObject({ lastSyncedUtc: first, lastError: failed.error });
     // Scanning goes on regardless.
     expect((await a.service.scan("LOC-BACK-A1")).result).toBe("armed");
+  });
+
+  it("disconnect revokes this phone's token at the relay with the token itself, then forgets it", async () => {
+    const calls: string[] = [];
+    const inner = relay.fetch;
+    relay.fetch = async (url, init = {}) => { calls.push(`${init.method ?? "GET"} ${String(url)}`); return inner(url, init); };
+    const a = phone("INVAAAA", "alice");
+    await a.service.connectCloud("alice", "pw", "A");
+    const token = relay.devices.get("INVAAAA")!.token;
+    calls.length = 0;
+
+    await a.service.disconnectCloud();
+
+    expect(calls).toEqual(["DELETE /api/v1/ledger/devices/INVAAAA"]);
+    expect(relay.devices.get("INVAAAA")!.revoked).toBe(true);
+    const s = a.service.cloudStatus()!;
+    expect(s.connected).toBe(false);
+    expect(s.notice).toBe("Cloud sync is off. The cloud revoked this phone's token; the rows it already sent stay there.");
+    // The old token is refused from now on.
+    const r = await relay.fetch("/api/v1/ledger/rows?since=0", { headers: { Authorization: `Bearer ${token}` } });
+    expect(r.status).toBe(401);
+  });
+
+  it("disconnect forgets the token even when the relay cannot be reached, and says the revoke did not happen", async () => {
+    const a = phone("INVAAAA", "alice");
+    await a.service.connectCloud("alice", "pw", "A");
+    relay.down = true;
+
+    await a.service.disconnectCloud();
+
+    expect(relay.devices.get("INVAAAA")!.revoked).toBeFalsy();
+    const s = a.service.cloudStatus()!;
+    expect(s.connected).toBe(false);
+    expect(s.notice).toMatch(/^Cloud sync is off here, but the cloud could not revoke the token \(the cloud is not answering/);
+    expect(s.notice).toMatch(/An admin can revoke INVAAAA in the cloud\.$/);
+  });
+
+  it("disconnect while offline does not try the relay, forgets the token, and says so", async () => {
+    const a = phone("INVAAAA", "alice");
+    await a.service.connectCloud("alice", "pw", "A");
+    a.net.online = false;
+    const before = relay.devices.get("INVAAAA")!;
+
+    await a.service.disconnectCloud();
+
+    expect(before.revoked).toBeFalsy();
+    expect(a.service.cloudStatus()).toMatchObject({ connected: false });
+    expect(a.service.cloudStatus()!.notice).toMatch(/could not revoke the token \(offline\)/);
+  });
+
+  it("a new connect clears the last disconnect notice", async () => {
+    const a = phone("INVAAAA", "alice");
+    await a.service.connectCloud("alice", "pw", "A");
+    await a.service.disconnectCloud();
+    await a.service.connectCloud("alice", "pw", "A");
+    expect(a.service.cloudStatus()!.notice).toBeNull();
   });
 
   it("forgets a token the relay refuses, and says so", async () => {
