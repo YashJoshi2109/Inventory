@@ -218,7 +218,7 @@ export function ProfessorCard() {
       {/* trigger */}
       <motion.button
         onClick={() => setOpen((v) => !v)}
-        aria-label="Professor info"
+        aria-label="SEAR Lab: professor info"
         aria-expanded={open}
         whileHover={{ scale: 1.04 }}
         whileTap={{ scale: 0.96 }}
