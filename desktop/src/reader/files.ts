@@ -13,6 +13,7 @@
  * Writes to one file are chained, so they land in order and never interleave.
  */
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { toCsv } from "../../../ledger/core/csv.ts";
@@ -84,12 +85,15 @@ type Pending = ReaderInput;
 export type NewReaderInput = ReaderInput extends infer T ? (T extends ReaderInput ? Omit<T, "id"> : never) : never;
 
 /**
- * The first line of a rewritten outbox: the next id to give. Ids must never
- * repeat, even after every entry has been acknowledged and the file emptied,
- * because the page remembers the last id it wrote (in the same transaction as
- * the rows) and skips anything at or below it.
+ * The first line of the outbox file: who this outbox is and the next id it
+ * gives. Ids never repeat within one outbox, even after every entry has been
+ * acknowledged and the file emptied, because the page remembers the last id
+ * it wrote per outbox (in the same transaction as the rows) and skips
+ * anything at or below it. The random `outbox` id makes a lost or replaced
+ * file a new outbox, whose ids start again without colliding with that
+ * record.
  */
-interface Header { next: number }
+interface Header { outbox: string; next: number }
 
 function isHeader(v: unknown): v is Header {
   return Boolean(v) && typeof (v as Header).next === "number" && !("kind" in (v as object));
@@ -97,59 +101,98 @@ function isHeader(v: unknown): v is Header {
 
 export class Outbox {
   private readonly serial = new Serial();
+  /** Entries known to be in the file, in id order. Changed only inside the file's queue. */
   private entries: Pending[] = [];
   private nextId = 1;
+  private identity = "";
   readonly path: string;
 
   constructor(dataDir: string) {
     this.path = join(dataDir, "rfid_outbox.jsonl");
   }
 
+  /** This outbox's random identity, minted with its file. */
+  id(): string { return this.identity; }
+
   /**
    * Read what a previous run left. Replaces what is held, so a second call
    * (a reconfigured hub) never doubles the pending entries. A damaged line is
-   * skipped, the rest kept.
+   * skipped, and an id seen twice (a file written by an older version) is
+   * kept once. A file with no identity gets one, written straight away.
    */
-  async load(): Promise<number> {
-    const entries: Pending[] = [];
-    let next = 1;
-    if (existsSync(this.path)) {
-      const text = await readFile(this.path, "utf8");
-      for (const line of text.split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          const v = JSON.parse(line) as unknown;
-          if (isHeader(v)) { next = Math.max(next, v.next); continue; }
-          const e = v as Pending;
-          if (typeof e.id === "number" && (e.kind === "observation" || e.kind === "scan")) {
-            entries.push(e);
-            next = Math.max(next, e.id + 1);
+  load(): Promise<number> {
+    return this.serial.run(async () => {
+      const entries: Pending[] = [];
+      const seen = new Set<number>();
+      let next = 1;
+      let identity = "";
+      if (existsSync(this.path)) {
+        const text = await readFile(this.path, "utf8");
+        for (const line of text.split("\n")) {
+          if (!line.trim()) continue;
+          try {
+            const v = JSON.parse(line) as unknown;
+            if (isHeader(v)) {
+              next = Math.max(next, v.next);
+              if (typeof v.outbox === "string" && v.outbox) identity = v.outbox;
+              continue;
+            }
+            const e = v as Pending;
+            if (typeof e.id === "number" && (e.kind === "observation" || e.kind === "scan") && !seen.has(e.id)) {
+              seen.add(e.id);
+              entries.push(e);
+              next = Math.max(next, e.id + 1);
+            }
+          } catch {
+            // A line cut short by a crash mid-write: the entries before it stand.
           }
-        } catch {
-          // A line cut short by a crash mid-write: the entries before it stand.
         }
       }
-    }
-    this.entries = entries;
-    this.nextId = Math.max(this.nextId, next);
-    return this.entries.length;
+      entries.sort((a, b) => a.id - b.id);
+      this.entries = entries;
+      this.nextId = Math.max(this.nextId, next);
+      if (!identity) {
+        identity = randomUUID();
+        this.identity = identity;
+        await this.rewrite();
+      }
+      this.identity = identity;
+    }).then(() => this.entries.length);
   }
 
   size(): number { return this.entries.length; }
 
-  /** Queue input for the page. Ids only ever increase, across restarts too. */
+  /**
+   * Queue input for the page. The ids are given now, but an entry joins what
+   * peek() offers only once it is in the file, inside the same queue as every
+   * rewrite: an acknowledgement can never rewrite the file with an entry whose
+   * own append is still to come, which would leave that entry in it twice.
+   */
   add(items: readonly NewReaderInput[]): Promise<void> {
     if (!items.length) return Promise.resolve();
     const stamped = items.map((i) => ({ ...i, id: this.nextId++ }) as Pending);
-    this.entries.push(...stamped);
     const text = stamped.map((e) => JSON.stringify(e)).join("\n") + "\n";
     return this.serial.run(async () => {
       await mkdir(join(this.path, ".."), { recursive: true });
+      if (!existsSync(this.path)) {
+        this.identity = this.identity || randomUUID();
+        await writeFile(this.path, JSON.stringify({ outbox: this.identity, next: this.nextId } satisfies Header) + "\n", "utf8");
+      }
       await appendFile(this.path, text, "utf8");
+      this.entries.push(...stamped);
     });
   }
 
   peek(limit: number): Pending[] { return this.entries.slice(0, limit); }
+
+  /** Inside the queue: the file as memory holds it, via a temp name and a rename. */
+  private async rewrite(): Promise<void> {
+    const lines = [JSON.stringify({ outbox: this.identity, next: this.nextId } satisfies Header), ...this.entries.map((e) => JSON.stringify(e))];
+    const tmp = `${this.path}.tmp`;
+    await mkdir(join(this.path, ".."), { recursive: true });
+    await writeFile(tmp, lines.join("\n") + "\n", "utf8");
+    await rename(tmp, this.path);
+  }
 
   /**
    * Drop everything up to and including `throughId`. The file is rewritten
@@ -159,15 +202,16 @@ export class Outbox {
    * delivered-id check makes harmless.
    */
   ack(throughId: number): Promise<void> {
-    if (!this.entries.some((e) => e.id <= throughId)) return Promise.resolve();
     return this.serial.run(async () => {
-      const remaining = this.entries.filter((e) => e.id > throughId);
-      const lines = [JSON.stringify({ next: this.nextId } satisfies Header), ...remaining.map((e) => JSON.stringify(e))];
-      const tmp = `${this.path}.tmp`;
-      await mkdir(join(this.path, ".."), { recursive: true });
-      await writeFile(tmp, lines.join("\n") + "\n", "utf8");
-      await rename(tmp, this.path);
-      this.entries = this.entries.filter((e) => e.id > throughId);
+      if (!this.entries.some((e) => e.id <= throughId)) return;
+      const kept = this.entries;
+      this.entries = kept.filter((e) => e.id > throughId);
+      try {
+        await this.rewrite();
+      } catch (e) {
+        this.entries = kept;
+        throw e;
+      }
     });
   }
 

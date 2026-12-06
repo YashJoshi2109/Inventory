@@ -39,6 +39,7 @@ const api: DesktopApi = {
   rfidPushKey: (pin) => ipcRenderer.invoke(CH.rfidPushKey, pin),
   adminSession: (pin) => ipcRenderer.invoke(CH.adminSession, pin),
   adminSessionClose: () => ipcRenderer.invoke(CH.adminSessionClose),
+  adminSessionTouch: (token) => ipcRenderer.invoke(CH.adminSessionTouch, token),
 };
 
 contextBridge.exposeInMainWorld("ledgerDesktop", Object.freeze(api));

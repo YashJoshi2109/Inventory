@@ -82,7 +82,19 @@ describe("push endpoint", () => {
     expect((await post("/api/scan", { epc: EPC, antenna_id: { x: 1 } })).status).toBe(400);
     expect((await post("/api/scan", { epc: { nested: true } })).status).toBe(400);
     await h.idle();
-    expect(h.take()).toEqual([]);
+    expect(h.take().inputs).toEqual([]);
+  });
+
+  it("a handheld scan must name its reader; pushed reads without one never take the fixed reader's id (second review, 8)", async () => {
+    const { post, h, clock } = await hub();
+    const missing = await post("/api/scan", { epc: EPC });
+    expect(missing.status).toBe(400);
+    expect((await missing.json()).error).toMatch(/reader_id required/);
+    for (let i = 0; i < 2; i++) await post("/api/read", { epc: EPC, antenna: 1, rssi: -45, count: 8 });
+    clock.ms += 3000;
+    h.closeWindow();
+    await h.idle();
+    expect(h.take().inputs[0]).toMatchObject({ kind: "observation", fields: { reader_id: "handheld-unknown" } });
   });
 
   it("validates a handheld scan's fields before queueing it", async () => {
@@ -90,7 +102,7 @@ describe("push endpoint", () => {
     expect((await post("/api/scan", { epc: EPC, avg_rssi_dbm: "loud" })).status).toBe(400);
     expect((await post("/api/scan", { epc: EPC, reader_id: "unitech-rp902-01", read_count: 3, tid: "E2801170200000001" })).status).toBe(200);
     await h.idle();
-    expect(h.take()).toEqual([{ id: 1, kind: "scan", value: EPC, handheld: expect.objectContaining({ reader_id: "unitech-rp902-01", read_count: 3 }) }]);
+    expect(h.take().inputs).toEqual([{ id: 1, kind: "scan", value: EPC, handheld: expect.objectContaining({ reader_id: "unitech-rp902-01", read_count: 3 }) }]);
   });
 });
 
@@ -101,9 +113,9 @@ describe("hub", () => {
     clock.ms += 3000;
     h.closeWindow();
     await h.idle();
-    const taken = h.take();
+    const taken = h.take().inputs;
     expect(taken).toHaveLength(1);
-    expect(taken[0]).toMatchObject({ kind: "observation", fields: { event_type: "observation", value: EPC, location_context: "LOC-ZONE-B", antenna_id: "2", read_count: "15", user: "", notes: "appeared", reader_id: "impinj-r700-lab01" } });
+    expect(taken[0]).toMatchObject({ kind: "observation", fields: { event_type: "observation", value: EPC, location_context: "LOC-ZONE-B", antenna_id: "2", read_count: "15", user: "", notes: "appeared", reader_id: "handheld-unknown" } });
 
     // The raw archive holds all three reads, in the UTC day's file, with their counts.
     const files = readdirSync(join(dir, "raw_rfid"));
@@ -115,9 +127,9 @@ describe("hub", () => {
     // Unacknowledged input is still there after a restart.
     const again = new ReaderHub(config(dir, { push: { enabled: false, port: 0, key: KEY } }), { now: () => clock.ms });
     await again.start();
-    expect(again.take().map((t) => t.id)).toEqual([1]);
+    expect(again.take().inputs.map((t) => t.id)).toEqual([1]);
     await again.ack(1);
-    expect(again.take()).toEqual([]);
+    expect(again.take().inputs).toEqual([]);
     await again.stop();
   });
 
@@ -156,7 +168,7 @@ describe("hub", () => {
     clock.ms += 3000;
     h.closeWindow();
     await h.idle();
-    expect(h.take()[0]).toMatchObject({ kind: "observation", fields: { location_context: "LOC-ZONE-C", antenna_id: "3", read_count: "9" } });
+    expect(h.take().inputs[0]).toMatchObject({ kind: "observation", fields: { location_context: "LOC-ZONE-C", antenna_id: "3", read_count: "9" } });
     await sim.stop();
     await waitFor(() => h.status().sources[1].state !== "online");
     expect(h.status().live).toBe(false);
@@ -174,10 +186,10 @@ describe("hub: reconfigure, stop and growth (review findings 1, 9, 10)", () => {
     clock.ms += 3000;
     h.closeWindow();
     await h.idle();
-    expect(h.take().map((t) => t.id)).toEqual([1]);
+    expect(h.take().inputs.map((t) => t.id)).toEqual([1]);
     await h.reconfigure(h.config());
     await h.reconfigure(h.config());
-    expect(h.take().map((t) => t.id)).toEqual([1]);
+    expect(h.take().inputs.map((t) => t.id)).toEqual([1]);
   });
 
   it("with the same settings the engine carries on: a present tag neither re-appears nor is lost", async () => {
@@ -187,7 +199,7 @@ describe("hub: reconfigure, stop and growth (review findings 1, 9, 10)", () => {
     h.closeWindow();
     await h.reconfigure({ ...h.config(), push: { ...h.config().push } });
     await h.idle();
-    expect(h.take().map((t) => t.kind === "observation" ? t.fields.notes : t.kind)).toEqual(["appeared"]);
+    expect(h.take().inputs.map((t) => t.kind === "observation" ? t.fields.notes : t.kind)).toEqual(["appeared"]);
     expect(h.status().tagsPresent).toBe(1);
   });
 
@@ -199,7 +211,7 @@ describe("hub: reconfigure, stop and growth (review findings 1, 9, 10)", () => {
     const cfg = h.config();
     await h.reconfigure({ ...cfg, settings: { ...cfg.settings, antennaMap: { 2: "LOC-ZONE-D" } } });
     await h.idle();
-    expect(h.take().map((t) => t.kind === "observation" ? `${t.fields.notes}:${t.fields.location_context}` : t.kind))
+    expect(h.take().inputs.map((t) => t.kind === "observation" ? `${t.fields.notes}:${t.fields.location_context}` : t.kind))
       .toEqual(["appeared:LOC-ZONE-B", "lost:"]);
   });
 
@@ -208,7 +220,7 @@ describe("hub: reconfigure, stop and growth (review findings 1, 9, 10)", () => {
     await pushThreeWindows(post);
     clock.ms += 1000;
     await h.stop();
-    expect(h.take().map((t) => t.kind === "observation" ? t.fields.notes : t.kind)).toEqual(["appeared"]);
+    expect(h.take().inputs.map((t) => t.kind === "observation" ? t.fields.notes : t.kind)).toEqual(["appeared"]);
   });
 
   it("an LLRP reader is paused, honestly, while the outbox is full", async () => {

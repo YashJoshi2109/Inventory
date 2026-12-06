@@ -204,8 +204,14 @@ export class PushServer {
         if (typeof given !== "string") throw new HttpError(400, "epc (or value) must be a string");
         const value = given.trim();
         if (!value || value.length > MAX_SCAN_VALUE) throw new HttpError(400, `epc (or value) required, at most ${MAX_SCAN_VALUE} characters`);
+        // A trigger pull is attributed and armed per handheld, so it must say
+        // which one; guessing would merge two handhelds' stations into one.
+        if (typeof b.reader_id !== "string" || !b.reader_id.trim()) {
+          sink.refused(1);
+          throw new HttpError(400, "reader_id required: which handheld pulled the trigger");
+        }
         const handheld: HandheldFields = {
-          reader_id: (b.reader_id as string | undefined) ?? this.opts.defaultReaderId,
+          reader_id: b.reader_id,
           antenna_id: b.antenna_id as string | undefined, tid: b.tid as string | undefined,
           avg_rssi_dbm: b.avg_rssi_dbm as string | undefined, read_count: b.read_count as string | undefined,
           window_start_utc: b.window_start_utc as string | undefined, window_end_utc: b.window_end_utc as string | undefined,

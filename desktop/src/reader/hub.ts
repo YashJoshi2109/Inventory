@@ -28,6 +28,8 @@ import { PushServer, type PushedRead } from "./pushServer.ts";
 
 /** A source with no input for this long is offline. Bridges heartbeat more often than this. */
 export const READER_LIVE_SECONDS = 10;
+/** The reader id given to pushed reads whose bridge named none. Never the fixed reader's. */
+export const UNNAMED_BRIDGE_READER_ID = "handheld-unknown";
 /** The reference reader program's default reader_id (reader_ledger/config.ini.example). */
 export const DEFAULT_READER_ID = "impinj-r700-lab01";
 /** The RFID program's port: a bridge configured for it works against this endpoint unchanged. */
@@ -114,7 +116,10 @@ export class ReaderHub {
   private async startSources(): Promise<void> {
     if (this.cfg.push.enabled) {
       this.push = new PushServer({
-        port: this.cfg.push.port, key: this.cfg.push.key, defaultReaderId: this.cfg.readerId,
+        // Reads a bridge sends without a reader id are not the fixed reader's:
+        // they get a reader id of their own, so the two never share a row's
+        // provenance. A handheld scan must name its reader (pushServer.ts).
+        port: this.cfg.push.port, key: this.cfg.push.key, defaultReaderId: UNNAMED_BRIDGE_READER_ID,
         sink: {
           reads: (reads) => this.ingestPushed(reads),
           scan: (value, handheld) => this.queueScan(value, handheld),
@@ -243,7 +248,7 @@ export class ReaderHub {
   /** Raw rows from a batch import the page ran, into the same day files. */
   archive(rows: readonly RawRfidRow[]): Promise<void> { return this.raw.append(rows); }
 
-  take(): ReaderInput[] { return this.outbox.peek(TAKE_LIMIT); }
+  take(): { outbox: string; inputs: ReaderInput[] } { return { outbox: this.outbox.id(), inputs: this.outbox.peek(TAKE_LIMIT) }; }
   ack(throughId: number): Promise<void> { return this.outbox.ack(throughId); }
   idle(): Promise<void> { return Promise.all([this.raw.idle(), this.outbox.idle()]).then(() => undefined); }
 

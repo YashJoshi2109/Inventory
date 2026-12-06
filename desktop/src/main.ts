@@ -323,6 +323,7 @@ function registerIpc(): void {
   const admin = (p: unknown) => adminSessions.check(asString(p, 256));
   ui(CH.adminSession, (p) => adminSessions.open(asString(p, 256)));
   ui(CH.adminSessionClose, () => { adminSessions.close(); });
+  ui(CH.adminSessionTouch, (t) => adminSessions.touch(asString(t, 256)));
   ui(CH.rfidStatus, () => reader.status());
   ui(CH.rfidTake, () => reader.take());
   ui(CH.rfidAck, (id) => {

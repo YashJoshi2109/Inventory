@@ -38,6 +38,15 @@ export class AdminSessions {
 
   close(): void { this.token = null; this.untilMs = 0; }
 
+  /** Extend a live session; false (and nothing extended) when the token is not the live one. */
+  touch(credential: string): boolean {
+    const given = Buffer.from(credential, "utf8");
+    const live = this.token !== null && this.untilMs > this.now()
+      && given.length === this.token.length && timingSafeEqual(given, this.token);
+    if (live) this.untilMs = this.now() + ADMIN_SESSION_MS;
+    return live;
+  }
+
   /** Accept a live session token (and extend it) or a correct PIN; throw with the reason otherwise. */
   async check(credential: string): Promise<void> {
     if (credential.startsWith(TOKEN_PREFIX)) {

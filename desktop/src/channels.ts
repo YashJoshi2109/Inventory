@@ -27,6 +27,7 @@ export const CH = {
   rfidPushKey: "rfid:push-key",
   adminSession: "admin:session",
   adminSessionClose: "admin:session-close",
+  adminSessionTouch: "admin:session-touch",
   /** The Set Admin PIN window's one call. */
   changePin: "pin:change",
   pinDialogInfo: "pin:info",
