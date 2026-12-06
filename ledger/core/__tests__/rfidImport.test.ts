@@ -8,6 +8,7 @@ import {
   RAW_RFID_COLUMNS, parseBatch, parseItemTest, parseReadTimestamp, parseZebra, planBatch,
 } from "../rfidImport.ts";
 import { EVENT_COLUMNS } from "../schema.ts";
+import { WindowEngine } from "../rfid.ts";
 
 const ZEBRA = "Export,,,\nnone,TAG,COUNT,RSSI\nnone,A02A061028A202123A020201,212,-54.2\nnone,A02A061028A202123A020202,9,-71\n";
 const ITEMTEST = "// Impinj ItemTest export\nTimestamp,EPC,TID,Antenna,RSSI,Phase\n"
@@ -68,6 +69,63 @@ describe("parsers", () => {
     const p = parseBatch("name,qty\nbattery,3\n");
     expect(p.format).toBe("unknown");
     expect(p.problems[0].message).toMatch(/not a Zebra/);
+  });
+});
+
+describe("planBatch across time gaps (review finding 4)", () => {
+  const line = (ms: number, ant: number, epc = "A02A061028A202123A020401") => `${new Date(ms).toISOString()},${epc},,${ant},-48`;
+  const head = ["Timestamp,EPC,TID,Antenna,RSSI"];
+  const T = Date.UTC(2026, 11, 5, 10, 0, 0);
+
+  it("a stray read a year away is left out with its line number, in well under 100 ms", () => {
+    const lines = [...head];
+    for (let s = 0; s < 10; s++) lines.push(line(T + s * 1000, 1));
+    lines.push(line(T + 365 * 24 * 3600 * 1000, 1));
+    const started = performance.now();
+    const plan = planBatch(parseBatch(lines.join("\n")), { operator: "dev", antennaMap: MAP, nowMs: NOW });
+    expect(performance.now() - started).toBeLessThan(100);
+    expect(plan.problems).toEqual([{ line: 12, message: expect.stringMatching(/more than 24 h from the rest of the session/) }]);
+    expect(plan.observations.map((o) => o.notes)).toEqual(["appeared"]);
+    expect(plan.rawReads).toBe(10);
+  });
+
+  it("silence inside a session costs one step however long it is, and still reports lost then appeared", () => {
+    const lines = [...head];
+    for (let s = 0; s < 6; s++) lines.push(line(T + s * 1000, 1));
+    const later = T + 20 * 3600 * 1000 + 1700;            // 20 h on, not on a window boundary
+    for (let s = 0; s < 6; s++) lines.push(line(later + s * 1000, 3));
+    const started = performance.now();
+    const plan = planBatch(parseBatch(lines.join("\n")), { operator: "dev", antennaMap: MAP, nowMs: NOW });
+    expect(performance.now() - started).toBeLessThan(100);
+    expect(plan.observations.map((o) => [o.notes, o.location_context])).toEqual([
+      ["appeared", "LOC-ZONE-A"], ["lost", ""], ["appeared", "LOC-ZONE-C"],
+    ]);
+  });
+
+  it("decides exactly what walking every empty window would, for any gaps", () => {
+    let seed = 11;
+    const rand = () => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed / 2 ** 31; };
+    for (let trial = 0; trial < 50; trial++) {
+      const reads: { ts: number; ant: number }[] = [];
+      let t = T;
+      for (let i = 0; i < 40; i++) {
+        t += rand() < 0.15 ? Math.floor(rand() * 90_000) : Math.floor(rand() * 1500);
+        reads.push({ ts: t, ant: 1 + Math.floor(rand() * 3) });
+      }
+      const text = [...head, ...reads.map((r) => line(r.ts, r.ant))].join("\n");
+      const fast = planBatch(parseBatch(text), { operator: "dev", antennaMap: MAP, nowMs: NOW })
+        .observations.map((o) => `${o.notes}:${o.location_context}`);
+      // The walk, written out: one flush per window boundary, empty or not.
+      const e = new WindowEngine({ antennaMap: MAP, startMs: reads[0].ts });
+      const walked: string[] = [];
+      let boundary = reads[0].ts + 3000;
+      for (const r of reads) {
+        while (r.ts >= boundary) { walked.push(...e.flush(boundary).map((o) => `${o.kind}:${o.zone}`)); boundary += 3000; }
+        e.add({ epc: "A02A061028A202123A020401", label: String(r.ant), rssiDbm: -48, count: 1, readerId: "x" });
+      }
+      walked.push(...e.flush(boundary).map((o) => `${o.kind}:${o.zone}`));
+      expect(fast).toEqual(walked);
+    }
   });
 });
 

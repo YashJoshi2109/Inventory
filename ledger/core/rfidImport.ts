@@ -274,7 +274,16 @@ export interface BatchPlan {
   moves: number;
   /** Antennas that located reads but are not in the antenna map. */
   unmappedAntennas: string[];
+  /** Reads left out while planning (a time far from the rest of the session), by line. */
+  problems: BatchProblem[];
 }
+
+/**
+ * How far a read's time may sit from the middle of its session. A handheld
+ * session lasts minutes; a read hours or years away is a clock or export
+ * fault, and replaying the gap would only invent a lost and an appeared.
+ */
+export const MAX_SESSION_SPREAD_MS = 24 * 60 * 60 * 1000;
 
 export interface BatchOptions {
   operator: string;
@@ -340,10 +349,17 @@ export function planBatch(parse: BatchParse, opts: BatchOptions): BatchPlan {
         windowStartMs: opts.nowMs, windowEndMs: opts.nowMs,
       }, { user, notes: "batch:zebra" }));
     }
-    return { format: "zebra", observations, raw, rawReads: parse.reads.length, tags: agg.size, moves: 0, unmappedAntennas: [] };
+    return { format: "zebra", observations, raw, rawReads: parse.reads.length, tags: agg.size, moves: 0, unmappedAntennas: [], problems: [] };
   }
 
-  const reads = [...parse.reads].sort((a, b) => (a.tsMs ?? 0) - (b.tsMs ?? 0) || a.line - b.line);
+  const sorted = [...parse.reads].sort((a, b) => (a.tsMs ?? 0) - (b.tsMs ?? 0) || a.line - b.line);
+  const median = sorted[Math.floor(sorted.length / 2)].tsMs ?? opts.nowMs;
+  const problems: BatchProblem[] = [];
+  const reads = sorted.filter((r) => {
+    const far = r.tsMs !== null && Math.abs(r.tsMs - median) > MAX_SESSION_SPREAD_MS;
+    if (far) problems.push({ line: r.line, message: `time ${isoUtc(r.tsMs ?? 0)} is more than 24 h from the rest of the session; left out` });
+    return !far;
+  });
   const map: AntennaMap = zone ? Object.fromEntries(reads.map((r) => [r.antenna, zone])) : opts.antennaMap;
   const firstMs = reads[0].tsMs ?? opts.nowMs;
   const windowMs = tuning.windowSeconds * 1000;
@@ -352,7 +368,17 @@ export function planBatch(parse: BatchParse, opts: BatchOptions): BatchPlan {
   let boundary = firstMs + windowMs;
   for (const r of reads) {
     const ts = r.tsMs ?? firstMs;
-    while (ts >= boundary) { decided.push(...engine.flush(boundary)); boundary += windowMs; }
+    if (ts >= boundary) {
+      // Close the window that holds reads, then, across any silence, close one
+      // empty window ending where this read's window starts. That one flush
+      // does everything walking the empty windows one by one would: it breaks
+      // a candidate's run and reports a tag silent past the dwell as lost. It
+      // costs the same for a minute of silence as for a year.
+      decided.push(...engine.flush(boundary));
+      const start = firstMs + Math.floor((ts - firstMs) / windowMs) * windowMs;
+      if (start > boundary) decided.push(...engine.flush(start));
+      boundary = start + windowMs;
+    }
     engine.add({ epc: r.epc, label: antennaLabel(map, readerId, r.antenna), rssiDbm: r.rssiDbm, count: r.count, readerId });
   }
   decided.push(...engine.flush(boundary));
@@ -365,5 +391,6 @@ export function planBatch(parse: BatchParse, opts: BatchOptions): BatchPlan {
     tags: new Set(reads.map((r) => r.epc)).size,
     moves: decided.filter((o) => o.kind === "moved").length,
     unmappedAntennas: engine.unmappedAntennas(),
+    problems,
   };
 }

@@ -1136,7 +1136,7 @@ export class LedgerService {
         operator: this.user, readerId: opts.readerId, zone: opts.zone,
         antennaMap: settings.antennaMap, tuning: settings.tuning, nowMs: this.nowMs(),
       });
-      return { format: parsed.format, problems: parsed.problems, plan, error: null };
+      return { format: parsed.format, problems: [...parsed.problems, ...plan.problems], plan, error: null };
     } catch (e) {
       return { format: parsed.format, problems: parsed.problems, plan: null, error: e instanceof Error ? e.message : String(e) };
     }
