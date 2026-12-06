@@ -38,7 +38,8 @@ def main(username: str, password: str) -> None:
     command.upgrade(cfg, "head")
     engine = create_engine(settings.DATABASE_URL_SYNC)
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE ledger_rows, ledger_devices, ledger_outbox, ledger_location_map RESTART IDENTITY CASCADE"))
+        conn.execute(text("TRUNCATE ledger_rows, ledger_devices, ledger_outbox, ledger_location_map, "
+                          "ledger_ingest, ledger_review, ledger_settings RESTART IDENTITY CASCADE"))
     with Session(engine) as s:
         role = s.query(Role).filter_by(name="viewer").one_or_none()
         if role is None:
