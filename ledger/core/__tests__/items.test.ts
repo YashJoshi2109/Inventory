@@ -63,11 +63,15 @@ describe("drafts", () => {
     expect(r.ok ? [] : r.errors.map((e) => e.field)).toEqual(["description", "epc"]);
   });
 
-  it("refuses an identifier another active item holds, but not its own or a retired one's", () => {
+  it("refuses an identifier another item holds, but not its own", () => {
     const dup = checkItemDraft({ description: "x", serial_number: "t-0001" }, registry);
     expect(dup.ok ? "" : dup.errors[0].message).toMatch(/already identifies ITM-D-0001/);
     expect(checkItemDraft({ description: "x", serial_number: "T-0001" }, registry, "ITM-D-0001").ok).toBe(true);
-    expect(checkItemDraft({ description: "x", serial_number: "T-0002" }, registry).ok).toBe(true);
+  });
+
+  it("refuses a retired item's identifier: reusing it would hand over that item's history", () => {
+    const reuse = checkItemDraft({ description: "x", serial_number: "T-0002" }, registry);
+    expect(reuse.ok ? "" : reuse.errors[0].message).toMatch(/ITM-D-0002 .*retired/);
   });
 
   it("previews what an EPC decodes to", () => {
@@ -111,6 +115,39 @@ describe("relabel", () => {
     expect(() => planRelabel(registry, "T-0042", "T-0050")).toThrow(/another temporary label/);
     expect(() => planRelabel(registry, "T-0042", "012345678906")).toThrow(/not an EPC or a GTIN/);
     expect(() => planRelabel(registry, "T-0042", "E28011700000020F1AD9C0A2")).toThrow(/already identifies ITM-D-0002/);
+  });
+});
+
+describe("relabel keeps history attached (review finding 2)", () => {
+  const OLD_EPC = "E28011700000020F1AD9C0A1";
+  const NEW_EPC = "E28011700000020F1AD9C0B9";
+  const rows = [
+    item({ event_id: "D-I-000001", item_id: "ITM-D-0001", description: "Scope", epc: OLD_EPC, gtin: "00614141123452", datetime_utc: "2026-12-01T00:00:00Z" }),
+    item({ event_id: "D-I-000002", item_id: "ITM-D-0001", action: "revise", description: "Scope", epc: NEW_EPC, gtin: "00012345678905", datetime_utc: "2026-12-02T00:00:00Z" }),
+  ];
+  const registry = buildRegistry(rows);
+
+  it("an EPC replaced by another still resolves to the item, and cannot be given to a new one", () => {
+    expect(registry.resolve(OLD_EPC)?.item_id).toBe("ITM-D-0001");
+    expect(registry.resolve(NEW_EPC)?.item_id).toBe("ITM-D-0001");
+    const taken = checkItemDraft({ description: "Other", epc: OLD_EPC }, registry);
+    expect(taken.ok ? "" : taken.errors[0].message).toMatch(/already identifies ITM-D-0001/);
+    expect(() => planRelabel(buildRegistry([...rows, item({ event_id: "D-I-000003", item_id: "ITM-D-0002", description: "Other", serial_number: "T-0009" })]), "T-0009", OLD_EPC))
+      .toThrow(/already identifies ITM-D-0001/);
+  });
+
+  it("a GTIN replaced by another still resolves, so old barcode scans stay in the item's history", () => {
+    expect(registry.resolve("00614141123452")?.item_id).toBe("ITM-D-0001");
+    expect(registry.resolve("614141123452")?.item_id).toBe("ITM-D-0001");
+    const ev = (seq: number, value: string, t: string) => blankEventRow({
+      event_id: `D-${String(seq).padStart(6, "0")}`, device_id: "D", seq: String(seq), user: "m", datetime_utc: t,
+      event_type: "epc", value, location_context: "LOC-BACK-A1", command_context: "place",
+    });
+    const status = computeStatus({
+      items: rows, events: [ev(1, OLD_EPC, "2026-12-01T10:00:00Z")], config: { ambiguitySeconds: 10, locations: {} },
+    });
+    expect(status.unknownScans).toEqual([]);
+    expect(status.rows[0].status).toBe("on-shelf-LOC-BACK-A1");
   });
 });
 

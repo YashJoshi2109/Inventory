@@ -144,9 +144,9 @@ export function checkItemDraft(draft: Partial<ItemDraft>, registry: Registry, it
 
   const taken = (value: string, field: ItemField) => {
     if (!value) return;
-    const owner = holderOf(registry, value);
-    if (owner && owner.item_id !== itemId && owner.action !== "retire") {
-      errors.push({ field, message: `${value} already identifies ${owner.item_id} (${owner.description})` });
+    const owner = holderOf(registry, value, itemId);
+    if (owner) {
+      errors.push({ field, message: takenMessage(value, owner) });
     }
   };
   if (!errors.some((e) => e.field === "serial_number")) taken(serial, "serial_number");
@@ -156,18 +156,28 @@ export function checkItemDraft(draft: Partial<ItemDraft>, registry: Registry, it
 }
 
 /**
- * The active item that records this exact identifier as its item id, serial or
- * EPC. Exact, not resolve(): resolve() may answer an SGTIN by its GTIN alone,
- * which would refuse a second unit of a product as if it were a duplicate.
+ * Another item that has recorded this exact identifier on any of its rows,
+ * now or before a relabel, retired or not; null when none has. Exact, not
+ * resolve(): resolve() may answer an SGTIN by its GTIN alone, which would
+ * refuse a second unit of a product as if it were a duplicate.
+ *
+ * Historical and retired holders count: an identifier names one item for
+ * the life of the ledger, because every scan ever made under it resolves to
+ * that item. Giving it to a second item would hand the second item the first
+ * one's history.
  */
-export function holderOf(registry: Registry, value: string): ItemRow | null {
-  const v = (value ?? "").trim().toUpperCase();
-  if (!v) return null;
-  for (const row of registry.byItemId.values()) {
-    if (row.action === "retire") continue;
-    if (row.item_id.toUpperCase() === v || row.serial_number.toUpperCase() === v || row.epc.toUpperCase() === v) return row;
+export function holderOf(registry: Registry, value: string, exceptItemId = ""): ItemRow | null {
+  for (const id of registry.holders(value)) {
+    if (id === exceptItemId) continue;
+    const row = registry.byItemId.get(id);
+    if (row) return row;
   }
   return null;
+}
+
+function takenMessage(value: string, owner: ItemRow): string {
+  return `${value} already identifies ${owner.item_id} (${owner.description})`
+    + (owner.action === "retire" ? ", which is retired: an identifier is never reused, or that item's history would move with it" : "");
 }
 
 /** What a scanned or typed EPC is, in words, for the form's live preview. */
@@ -241,9 +251,9 @@ export function planRelabel(registry: Registry, fromCode: string, toCode: string
   else if (isTemporaryLabel(to)) throw new Error(`${to} is another temporary label: relabel to an RFID tag or a GTIN barcode`);
   else throw new Error(`${to || "that code"} is not an EPC or a GTIN with a valid check digit`);
 
-  const owner = field === "epc" ? holderOf(registry, value) : null;
-  if (owner && owner.item_id !== item.item_id) {
-    throw new Error(`${value} already identifies ${owner.item_id} (${owner.description})`);
+  const owner = field === "epc" ? holderOf(registry, value, item.item_id) : null;
+  if (owner) {
+    throw new Error(takenMessage(value, owner));
   }
   if (item[field] === value) throw new Error(`${item.item_id} already carries ${value}`);
   return { item, field, value, from, draft: { ...draftOf(item), [field]: value } };

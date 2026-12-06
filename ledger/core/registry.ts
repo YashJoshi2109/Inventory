@@ -30,6 +30,11 @@ export interface Registry {
   collisions: ItemIdCollision[];
   /** Resolve a scanned value to an item, or null. Never guesses. */
   resolve(value: string): ItemRow | null;
+  /**
+   * Every item that has ever recorded this exact identifier (item id, serial,
+   * EPC or GTIN) on any of its rows, retired items included, sorted.
+   */
+  holders(value: string): string[];
 }
 
 /**
@@ -106,6 +111,25 @@ export function buildRegistry(items: readonly ItemRow[]): Registry {
     }
   }
 
+  // Identifiers an item carried on an earlier row (a relabelled EPC, a
+  // replaced GTIN) still name it: scans made under the old code stay in its
+  // history. Current identifiers were indexed first, so they win any overlap.
+  // The reference folds identifiers from every row of an item the same way.
+  const owners = new Map<string, Set<string>>();
+  for (const row of ordered) {
+    const latest = byItemId.get(row.item_id);
+    if (!latest) continue;
+    const g = row.gtin ? normalizeGtin(row.gtin) : null;
+    for (const value of [row.item_id, row.serial_number, row.epc, row.gtin, g ?? ""]) {
+      const k = (value ?? "").trim().toUpperCase();
+      if (!k) continue;
+      put(k, latest);
+      const set = owners.get(k) ?? new Set<string>();
+      set.add(row.item_id);
+      owners.set(k, set);
+    }
+  }
+
   function resolve(value: string): ItemRow | null {
     const v = (value ?? "").trim().toUpperCase();
     if (!v) return null;
@@ -147,5 +171,8 @@ export function buildRegistry(items: readonly ItemRow[]): Registry {
     return null;
   }
 
-  return { byItemId, collisions, resolve };
+  return {
+    byItemId, collisions, resolve,
+    holders: (value) => [...(owners.get((value ?? "").trim().toUpperCase()) ?? [])].sort(),
+  };
 }
