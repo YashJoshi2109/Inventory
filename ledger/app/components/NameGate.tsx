@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowRight, ScanLine } from "lucide-react";
 import { Button, Card, Input, ThemeToggle } from "@sear/ui";
+import type { RuntimeStory } from "../runtimeStory.ts";
 
 /**
  * Name login, no password (manual section 4).
@@ -13,8 +14,8 @@ import { Button, Card, Input, ThemeToggle } from "@sear/ui";
  * mesh, the brand mark on top, the theme toggle in the corner.
  */
 export function NameGate({
-  onPick, theme, onToggleTheme,
-}: { onPick: (name: string) => void; theme: "light" | "dark"; onToggleTheme: () => void }) {
+  onPick, theme, onToggleTheme, story,
+}: { onPick: (name: string) => void; theme: "light" | "dark"; onToggleTheme: () => void; story: RuntimeStory }) {
   const [name, setName] = useState("");
   return (
     <main className="min-h-dvh flex items-center justify-center px-4 py-10 relative">
@@ -32,7 +33,7 @@ export function NameGate({
           </div>
           <div>
             <p className="text-xs font-medium uppercase tracking-widest" style={{ color: "var(--text-muted)" }}>
-              SEAR Lab · offline
+              {story.eyebrow}
             </p>
             <h1 className="font-display text-2xl font-extrabold leading-tight" style={{ color: "var(--text-primary)" }}>
               RAID Lab Inventory Ledger
@@ -66,8 +67,8 @@ export function NameGate({
             Start
           </Button>
         </form>
-        <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-          Nothing leaves this computer. The record is two CSV files next to the program.
+        <p className="text-xs" data-testid="record-story" style={{ color: "var(--text-muted)" }}>
+          {story.record}
         </p>
       </Card>
     </main>

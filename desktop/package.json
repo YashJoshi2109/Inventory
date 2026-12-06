@@ -10,6 +10,7 @@
   "main": "build/main.cjs",
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "build:renderer": "npm --prefix ../ledger run build",
     "build": "node scripts/build.mjs",
     "start": "npm run build && electron .",
@@ -18,14 +19,17 @@
     "dist:win": "npm run build && electron-builder --win --publish never",
     "zip:win": "node scripts/zip-win.mjs",
     "test:e2e": "playwright test",
+    "test:e2e:cloud": "playwright test -c playwright.cloud.config.ts",
     "screenshots": "playwright test --config playwright.screenshots.config.ts"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.62.1",
     "@types/node": "22.20.1",
     "electron": "45.4.1",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
   }
 }

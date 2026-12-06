@@ -8,7 +8,8 @@ WHAT TO DO (WINDOWS)
 2. Double-click  InventoryLedger.exe
 3. Type your name. The Scan screen opens with the scan box ready. Scan.
 
-There is nothing to install. No Python. No browser. No internet. No admin rights.
+There is nothing to install. No Python. No browser. No admin rights. No internet
+unless you turn on cloud sync (see CLOUD SYNC below).
 The first start takes a few seconds while the program unpacks itself.
 
 
@@ -40,8 +41,8 @@ Log      Every scan, in order. Nothing here is edited or deleted; corrections
          are new rows.
 Sync     The shared OneDrive folder ("Choose folder..."), Sync now, the
          conflict queue, and the admin PIN actions (void, amend, checkpoint).
-Health   Unknown scans, conflicts, and a count of network requests. It should
-         say zero: this program never uses the network.
+Health   Unknown scans, conflicts, and a count of network requests. With cloud
+         sync off it should say zero: the program then never uses the network.
 
 
 YOUR DATA
@@ -53,6 +54,7 @@ macOS:   ~/Library/Application Support/Inventory Ledger/data
   items_<device>.csv   the item ledger      (opens in Excel)
   log_<device>.csv     the event ledger     (opens in Excel)
   synced/              other laptops' ledgers, copied in by Sync
+  synced/cloud/        other devices' rows, copied in from the cloud (if on)
   profile/             the program's own cache; safe to delete when closed
 
 config.ini, beside data/, holds this computer's device id, the sync folder and
@@ -62,6 +64,19 @@ Back up by copying the data folder. Never edit a ledger by hand.
 Moving to a new computer: copy the whole folder, but delete config.ini first
 unless the old computer will never be used again - two computers with one
 device id write clashing rows.
+
+
+CLOUD SYNC (OPTIONAL, OFF UNTIL YOU TURN IT ON)
+-----------------------------------------------
+Sync tab > Cloud sync: type your SEAR Lab username and password once and click
+"Connect to cloud". From then on, whenever this computer has internet, it sends
+its own scans to the lab's cloud and brings in everyone else's (phones too),
+every minute or so and right after a scan. The CSV files and the sync folder
+keep working exactly as before, and with no internet nothing changes: scans
+wait on disk and go up later. The password is not kept; config.ini keeps a
+token that can only add this computer's own rows. The top bar says
+"cloud: off", "cloud: offline" or "cloud: last synced <time>". "Disconnect"
+turns it off and cancels the token in the cloud.
 
 
 ADMIN PIN

@@ -6,6 +6,8 @@
  * DesktopApi the ledger's bridge expects (ledger/bridge/desktop.ts), one
  * invoke per method: no ipcRenderer, no generic send, no event emitter, no
  * file paths chosen by the page beyond the sync-folder path the user typed.
+ * The cloud calls carry a password once (connect) and bring back only status:
+ * the device token stays in the main process.
  */
 import { contextBridge, ipcRenderer } from "electron";
 import type { DesktopApi } from "../../ledger/bridge/desktop.ts";
@@ -23,6 +25,10 @@ const api: DesktopApi = {
   sync: () => ipcRenderer.invoke(CH.sync),
   readShared: () => ipcRenderer.invoke(CH.readShared),
   publishCheckpoint: (pin, files) => ipcRenderer.invoke(CH.publishCheckpoint, pin, files),
+  cloudStatus: () => ipcRenderer.invoke(CH.cloudStatus),
+  cloudConnect: (username, password, label) => ipcRenderer.invoke(CH.cloudConnect, username, password, label),
+  cloudDisconnect: () => ipcRenderer.invoke(CH.cloudDisconnect),
+  cloudSync: () => ipcRenderer.invoke(CH.cloudSync),
 };
 
 contextBridge.exposeInMainWorld("ledgerDesktop", Object.freeze(api));

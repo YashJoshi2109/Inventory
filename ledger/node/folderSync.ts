@@ -69,6 +69,11 @@ function writeAtomically(dest: string, text: string): void {
   renameSync(tmp, dest);
 }
 
+/** A device id as a file name part: the relay allows letters, digits, '_' and '-'. */
+function safeDeviceId(id: string): string {
+  return /^[A-Za-z0-9_-]{1,40}$/.test(id) ? id : "unknown";
+}
+
 function isDir(path: string): boolean {
   try { return statSync(path).isDirectory(); } catch { return false; }
 }
@@ -233,6 +238,71 @@ export class FolderInstall implements LedgerMirror, SyncChannel {
     return copy;
   }
 
+  // -- the cloud relay's rows (the desktop program's main process) ----------
+
+  /** Where rows pulled from the cloud relay are kept: data/synced/cloud/. */
+  get cloudDir(): string { return join(this.syncedDir, "cloud"); }
+
+  /**
+   * Take in rows pulled from the cloud relay, as CSV, beside the folder's.
+   *
+   * The relay is the sync folder by another road, so its rows land where the
+   * folder's do: under data/synced/, one items_<device>.csv and one
+   * log_<device>.csv per device, in data/synced/cloud/ so a folder pull (which
+   * replaces a peer's whole file) never overwrites them. A row already held
+   * anywhere -- this device's own files, a peer's file from the folder, a
+   * checkpoint, an earlier cloud pull -- is not written again, so a row that
+   * arrives both ways is on disk once from the cloud's side and counted once
+   * by the store. The same event_id with a different payload is a collision:
+   * reported, never written, never overwriting. Append-only, with the same
+   * writer as this device's own ledgers, so the bytes are what the device that
+   * recorded them wrote.
+   */
+  async importCloudRows(rows: { items: ItemRow[]; events: EventRow[] }): Promise<{
+    itemsAdded: number; eventsAdded: number; duplicatesSkipped: number; collisions: string[];
+  }> {
+    const out = { itemsAdded: 0, eventsAdded: 0, duplicatesSkipped: 0, collisions: [] as string[] };
+    const own = await this.readAll();
+    const shared = await this.readShared();
+    const index = (list: Record<string, string>[]) => new Map(list.map((r) => [r.event_id, r]));
+    const knownItems = index([...own.items, ...shared.items]);
+    const knownEvents = index([...own.events, ...shared.events]);
+
+    const take = (incoming: Record<string, string>[], columns: readonly string[],
+      known: Map<string, Record<string, string>>, prefix: "items_" | "log_",
+      owner: (r: Record<string, string>) => string): number => {
+      const byFile = new Map<string, Record<string, string>[]>();
+      for (const row of incoming) {
+        if (!row.event_id) continue;
+        const prior = known.get(row.event_id);
+        if (prior) {
+          if (columns.every((c) => (prior[c] ?? "") === (row[c] ?? ""))) out.duplicatesSkipped++;
+          else if (!out.collisions.includes(row.event_id)) out.collisions.push(row.event_id);
+          continue;
+        }
+        known.set(row.event_id, row);
+        const file = `${prefix}${safeDeviceId(owner(row))}.csv`;
+        byFile.set(file, [...(byFile.get(file) ?? []), row]);
+      }
+      let added = 0;
+      for (const [file, list] of byFile) {
+        mkdirSync(this.cloudDir, { recursive: true });
+        const path = join(this.cloudDir, file);
+        if (!existsSync(path)) writeFileSync(path, toCsv([], columns));
+        // Append-only: the header line is dropped from toCsv's output.
+        const body = toCsv(list, columns).split("\r\n").slice(1).join("\r\n");
+        appendFileSync(path, body);
+        added += list.length;
+      }
+      return added;
+    };
+    out.itemsAdded = take(rows.items, ITEM_COLUMNS, knownItems, "items_",
+      (r) => r.event_id.split("-I-")[0] ?? "");
+    out.eventsAdded = take(rows.events, EVENT_COLUMNS, knownEvents, "log_",
+      (r) => r.device_id || r.event_id.replace(/-\d+$/, ""));
+    return out;
+  }
+
   async readShared(): Promise<SharedRows> {
     const out: SharedRows = { items: [], events: [], files: [] };
     const take = (dir: string, names: string[]) => {
@@ -248,9 +318,14 @@ export class FolderInstall implements LedgerMirror, SyncChannel {
       const names = readdirSync(rec);
       take(rec, CHECKPOINT_KINDS.flatMap((k) => checkpointsOf(k, names)));
     }
-    if (isDir(this.syncedDir)) {
-      take(this.syncedDir, readdirSync(this.syncedDir)
-        .filter((n) => (n.startsWith("items_") || n.startsWith("log_")) && n.endsWith(".csv")).sort());
+    const peers = (dir: string) => readdirSync(dir)
+      .filter((n) => (n.startsWith("items_") || n.startsWith("log_")) && n.endsWith(".csv")).sort();
+    if (isDir(this.syncedDir)) take(this.syncedDir, peers(this.syncedDir));
+    // Rows the cloud relay brought (importCloudRows), listed as cloud/<name>.
+    if (isDir(this.cloudDir)) {
+      const before = out.files.length;
+      take(this.cloudDir, peers(this.cloudDir));
+      for (let i = before; i < out.files.length; i++) out.files[i] = `cloud/${out.files[i]}`;
     }
     return out;
   }

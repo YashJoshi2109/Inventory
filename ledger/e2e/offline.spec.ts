@@ -99,7 +99,11 @@ test("an unrecognised scan is surfaced, never silently discarded", async ({ page
 test("the health panel reports zero external requests", async ({ page }) => {
   await isolate(page);
   await page.goto(host.url);
+  // The lab program with no sync folder and no cloud: the one runtime where this is the whole truth.
+  await expect(page.getByTestId("record-story"))
+    .toHaveText("The record is two CSV files next to the program. Nothing leaves this computer.");
   await login(page, "yash");
+  await expect(page.getByTestId("runtime-pill")).toHaveText("Offline · host connected");
   await tab(page, "health");
   await expect(page.getByText(/External network requests since launch:/)).toBeVisible();
   await expect(page.getByText(/nothing has left this machine/)).toBeVisible();

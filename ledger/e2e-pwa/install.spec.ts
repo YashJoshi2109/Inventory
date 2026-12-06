@@ -37,6 +37,10 @@ test("the manifest is valid and every icon it names is a real PNG of the stated 
 test("after one visit it opens and records scans in airplane mode", async ({ browser }) => {
   const ctx = await phoneContext(browser);
   const page = await openApp(ctx);
+  // The phone build says where its rows really are: this browser, then the cloud. Never "CSV files".
+  const story = page.getByTestId("record-story");
+  await expect(story).toContainText("Scans are stored on this device, in this browser.");
+  await expect(story).not.toContainText(/CSV|Nothing leaves/);
   await signIn(page, "erin");
 
   await ctx.setOffline(true);

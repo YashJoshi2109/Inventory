@@ -271,9 +271,15 @@ test("security: isolated, sandboxed renderer, strict CSP, narrow preload API, no
   expect(page.origin).toBe("app://ledger");
   expect(page.node).toEqual(["undefined", "undefined", "undefined", "undefined"]);
   expect(page.api).toEqual([
+    "cloudConnect", "cloudDisconnect", "cloudStatus", "cloudSync",
     "meta", "pickSyncFolder", "publishCheckpoint", "readAll", "readShared", "setSyncFolder", "sync",
     "syncStatus", "transport", "verifyPin", "write",
   ]);
+  // Cloud sync is off by default: the main process has sent nothing, and the page sees no token.
+  const cloud = await a.page.evaluate(() =>
+    (window as unknown as { ledgerDesktop: { cloudStatus(): Promise<Record<string, unknown>> } }).ledgerDesktop.cloudStatus());
+  expect(cloud).toMatchObject({ connected: false, requests: 0, host: "desktop" });
+  expect(JSON.stringify(cloud)).not.toMatch(/token/i);
   expect(page.csp).toContain("default-src 'none'");
   expect(page.csp).toContain("script-src 'self'");
   expect(page.csp).toContain("connect-src 'self'");

@@ -13,6 +13,10 @@ export const CH = {
   sync: "ledger:sync",
   readShared: "ledger:read-shared",
   publishCheckpoint: "ledger:publish-checkpoint",
+  cloudStatus: "cloud:status",
+  cloudConnect: "cloud:connect",
+  cloudDisconnect: "cloud:disconnect",
+  cloudSync: "cloud:sync",
   /** The Set Admin PIN window's one call. */
   changePin: "pin:change",
   pinDialogInfo: "pin:info",

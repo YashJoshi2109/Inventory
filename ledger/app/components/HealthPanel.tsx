@@ -18,8 +18,10 @@ import type { StoreMeta } from "../../service/types.ts";
  * import allowed in a component.
  */
 export function HealthPanel({
-  status, hostMeta, storeMeta, report, degraded, phone = null,
+  status, hostMeta, storeMeta, report, degraded, phone = null, desktopCloud = null,
 }: {
+  /** The desktop program's cloud sync, which its main process runs (not counted by this page's guard). */
+  desktopCloud?: CloudSyncStatus | null;
   status: StatusView | null;
   hostMeta: HostMeta | null;
   storeMeta: StoreMeta | null;
@@ -30,6 +32,7 @@ export function HealthPanel({
 }) {
   const net = netGuardState();
   const offline = net.externalCount === 0;
+  const cloudLeft = (desktopCloud?.requests ?? 0) > 0 || Boolean(desktopCloud?.connected);
 
   return (
     <Page>
@@ -51,13 +54,24 @@ export function HealthPanel({
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
         <Card className="p-4 sm:p-5 space-y-3">
-          <SectionTitle>Offline guarantee</SectionTitle>
+          <SectionTitle>{cloudLeft ? "Network" : "Offline guarantee"}</SectionTitle>
           <Note tone={offline ? "ok" : "error"}>
             External network requests since launch: <strong>{net.externalCount}</strong>
-            {offline
-              ? " — nothing has left this machine."
-              : " — the offline promise is broken; see the list below."}
+            {!offline
+              ? " — the offline promise is broken; see the list below."
+              : cloudLeft
+                ? " from this page."
+                : " — nothing has left this machine."}
           </Note>
+          {desktopCloud && cloudLeft && (
+            <Note tone="warn">
+              Cloud sync {desktopCloud.connected ? "is on" : "was on"}: the program made{" "}
+              <strong data-testid="health-cloud-requests">{desktopCloud.requests}</strong> request(s) to{" "}
+              <span className="font-mono">{desktopCloud.endpoint}</span> since it started, only to that
+              address and only while connected and online. Nothing else leaves this machine
+              {hostMeta?.syncFolder ? " except the copies written to the shared sync folder" : ""}.
+            </Note>
+          )}
           <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
             Local requests (to this host): {net.localCount}
           </p>

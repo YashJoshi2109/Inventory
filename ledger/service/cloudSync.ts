@@ -211,6 +211,28 @@ export class CloudSync implements CloudChannel {
     this.save({ token: "", lastError: null });
   }
 
+  /**
+   * Revoke this device's token at the relay (`DELETE /ledger/devices/{id}`,
+   * authorised by the token itself), then forget it here. The token is
+   * forgotten even when the relay cannot be reached: disconnecting must never
+   * leave a device still syncing. The rows already pushed stay in the cloud.
+   */
+  async revoke(): Promise<{ revoked: boolean; error?: string }> {
+    const { token } = this.load();
+    if (!token) return { revoked: false, error: "this device is not connected to the cloud" };
+    try {
+      if (!this.isOnline()) throw new RelayError("offline", 0);
+      await this.call(`/ledger/devices/${encodeURIComponent(this.deviceId)}`, { method: "DELETE", token });
+      return { revoked: true };
+    } catch (e) {
+      // 401: the relay already refuses this token, which is what revoking asks for.
+      if (e instanceof RelayError && e.status === 401) return { revoked: true };
+      return { revoked: false, error: (e as Error).message };
+    } finally {
+      this.save({ token: "", lastError: null });
+    }
+  }
+
   // -- sync ---------------------------------------------------------------------
 
   /** One sync at a time: a second call while one runs gets the same result. */

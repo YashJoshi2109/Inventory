@@ -679,7 +679,20 @@ export class LedgerService {
     return this.cloudChannel.connect(username, password, label);
   }
 
-  disconnectCloud(): void { this.cloudChannel?.disconnect(); }
+  async disconnectCloud(): Promise<void> { await this.cloudChannel?.disconnect(); }
+
+  /**
+   * True when the cloud channel keeps its own schedule (the desktop's main
+   * process). The page then never starts a background sync; it only takes in
+   * what already arrived (`takeInCloud`).
+   */
+  cloudSelfScheduled(): boolean { return this.cloudChannel?.selfScheduled === true; }
+
+  /** Rows the cloud channel already brought, into the store. Makes no request. */
+  async takeInCloud(): Promise<{ itemsAdded: number; eventsAdded: number; collisions: string[] }> {
+    if (!this.cloudChannel?.takeIn) return { itemsAdded: 0, eventsAdded: 0, collisions: [] };
+    return this.cloudChannel.takeIn((rows) => this.store.importRows(rows));
+  }
 
   /**
    * Own rows up, everyone else's down, union by event_id into the store. Never

@@ -244,15 +244,27 @@ async def list_devices(principal: PrincipalDep, session: DbSession) -> dict[str,
 
 
 @router.delete("/devices/{device_id}", status_code=204, response_class=Response)
-async def revoke_device(device_id: str, user: CurrentUser, session: DbSession) -> Response:
-    """Revoke a device's token. Its rows stay: the relay never deletes a row."""
+async def revoke_device(device_id: str, principal: PrincipalDep, session: DbSession) -> Response:
+    """Revoke a device's token. Its rows stay: the relay never deletes a row.
+
+    The device's owner or an admin may revoke it with their sign-in. A device
+    may also revoke its own token with that token, so a laptop that is
+    disconnected from the cloud can retire its token without asking for the
+    password again. A device token never revokes another device.
+    """
+    if principal.device is not None:
+        if principal.device.device_id != device_id:
+            raise HTTPException(status_code=403, detail="a device token may revoke only its own device")
+        principal.device.revoked_at = _now()
+        return Response(status_code=204)
+    user = principal.user
     device = (await session.execute(
         select(LedgerDevice).where(LedgerDevice.device_id == device_id)
     )).scalar_one_or_none()
     if device is None:
         raise HTTPException(status_code=404, detail="no such device")
-    is_admin = user.is_superuser or "admin" in user.role_names
-    if device.user_id != user.id and not is_admin:
+    is_admin = bool(user) and (user.is_superuser or "admin" in user.role_names)
+    if user is None or (device.user_id != user.id and not is_admin):
         raise HTTPException(status_code=403, detail="only the device's owner or an admin may revoke it")
     device.revoked_at = _now()
     return Response(status_code=204)
