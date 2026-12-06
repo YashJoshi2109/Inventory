@@ -112,7 +112,7 @@ describe("a fresh phone and the cloud's inventory", () => {
     status = await service.getStatus();
     expect(status.stock[walkie.item_id].onHand).toEqual([{ location: "LOC-F1", quantity: "2" }]);
     expect(service.cloudStatus()).toMatchObject({ lastReceivedRows: 1, lastSentRows: 1 });
-    expect(service.cloudStatus().lastSentUtc).toBe(iso());
+    expect(service.cloudStatus()?.lastSentUtc).toBe(iso());
   });
 
   it("scans the cloud's printed LOC:A1 label as the place LOC-A1, and its catalog survives a restart offline", async () => {
