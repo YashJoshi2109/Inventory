@@ -124,6 +124,20 @@ export function normalizeAntenna(value: string | number | null | undefined): str
   return digits ? String(Number(digits)) : s;
 }
 
+/** An antenna as an input may spell it: a port number, or a short name such as "ANT-02". */
+const ANTENNA_INPUT = /^[A-Za-z0-9 _./-]{1,16}$/;
+
+/**
+ * An antenna from outside the program (a bridge, a handheld field), checked
+ * and normalized. Only a number or a short plain string is an antenna; an
+ * object, an array or a long string is refused rather than written.
+ */
+export function checkAntenna(value: unknown): string {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) return normalizeAntenna(value);
+  if (typeof value === "string" && ANTENNA_INPUT.test(value.trim())) return normalizeAntenna(value);
+  throw new Error("antenna must be a port number or a name of at most 16 letters, digits or - _ . /");
+}
+
 function lowerKeys(map: AntennaMap): Map<string, string> {
   return new Map(Object.entries(map).map(([k, v]) => [k.trim().toLowerCase(), v.trim().toUpperCase()]));
 }

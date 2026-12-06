@@ -73,6 +73,18 @@ describe("push endpoint", () => {
     expect(tooMany.status).toBe(413);
   });
 
+  it("refuses an antenna or a code that is not a short plain value (review finding 11)", async () => {
+    const { post, h } = await hub();
+    expect((await post("/api/read", { epc: EPC, antenna: { port: 1 }, rssi: -50 })).status).toBe(400);
+    expect((await post("/api/read", { epc: EPC, antenna: "A".repeat(300), rssi: -50 })).status).toBe(400);
+    const batch = await post("/api/read", { reads: [{ epc: EPC, antenna: [1], rssi: -50 }, { epc: EPC, antenna: "ANT-02", rssi: -50 }] });
+    expect(await batch.json()).toMatchObject({ accepted: 1, rejected: 1 });
+    expect((await post("/api/scan", { epc: EPC, antenna_id: { x: 1 } })).status).toBe(400);
+    expect((await post("/api/scan", { epc: { nested: true } })).status).toBe(400);
+    await h.idle();
+    expect(h.take()).toEqual([]);
+  });
+
   it("validates a handheld scan's fields before queueing it", async () => {
     const { post, h } = await hub();
     expect((await post("/api/scan", { epc: EPC, avg_rssi_dbm: "loud" })).status).toBe(400);

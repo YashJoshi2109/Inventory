@@ -21,7 +21,7 @@
 import type { EventColumn } from "./schema.ts";
 import { looksLikeEpc } from "./epc.ts";
 import {
-  DEFAULT_RFID_TUNING, RSSI_MAX_DBM, RSSI_MIN_DBM, WindowEngine, antennaLabel, confidenceScore, formatFixed,
+  DEFAULT_RFID_TUNING, RSSI_MAX_DBM, RSSI_MIN_DBM, WindowEngine, antennaLabel, checkAntenna, confidenceScore, formatFixed,
   isoUtc, normalizeAntenna, normalizedConfidence, splitAntennaLabel,
   type AntennaMap, type Observation, type RfidTuning,
 } from "./rfid.ts";
@@ -184,7 +184,7 @@ export function handheldColumns(h: HandheldFields | undefined): { columns: Parti
     if (!READER_ID.test(r)) throw new Error(`reader_id '${r}' must be 1-64 letters, digits or . _ : / -`);
     columns.reader_id = r;
   }
-  if (has(h.antenna_id)) columns.antenna_id = normalizeAntenna(h.antenna_id ?? "");
+  if (has(h.antenna_id)) columns.antenna_id = checkAntenna(h.antenna_id);
   if (has(h.avg_rssi_dbm)) {
     const v = readRssi(String(h.avg_rssi_dbm).trim());
     if (typeof v === "string") throw new Error(`avg_rssi_dbm: ${v}`);

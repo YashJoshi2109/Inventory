@@ -23,7 +23,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { looksLikeEpc } from "../../../ledger/core/epc.ts";
-import { RSSI_MAX_DBM, RSSI_MIN_DBM } from "../../../ledger/core/rfid.ts";
+import { RSSI_MAX_DBM, RSSI_MIN_DBM, checkAntenna } from "../../../ledger/core/rfid.ts";
 import { handheldColumns, parseReadTimestamp, type HandheldFields } from "../../../ledger/core/rfidImport.ts";
 
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -91,7 +91,8 @@ export function checkRead(raw: unknown, defaultReaderId: string): PushedRead {
     tsMs = parseReadTimestamp(String(r.ts));
     if (!Number.isFinite(tsMs)) throw new Error("ts must be ISO-8601 with a time zone");
   }
-  return { epc, antenna: String(r.antenna ?? "1"), rssi, count, readerId, tid, tsMs };
+  const antenna = r.antenna === undefined || r.antenna === null || r.antenna === "" ? "1" : checkAntenna(r.antenna);
+  return { epc, antenna, rssi, count, readerId, tid, tsMs };
 }
 
 function readBody(req: IncomingMessage): Promise<unknown> {
@@ -199,7 +200,9 @@ export class PushServer {
       }
       if (path === "/api/scan") {
         const b = asRecord(body);
-        const value = String(b.epc ?? b.value ?? "").trim();
+        const given = b.epc ?? b.value;
+        if (typeof given !== "string") throw new HttpError(400, "epc (or value) must be a string");
+        const value = given.trim();
         if (!value || value.length > MAX_SCAN_VALUE) throw new HttpError(400, `epc (or value) required, at most ${MAX_SCAN_VALUE} characters`);
         const handheld: HandheldFields = {
           reader_id: (b.reader_id as string | undefined) ?? this.opts.defaultReaderId,
