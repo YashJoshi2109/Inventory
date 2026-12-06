@@ -3,7 +3,7 @@ import { NavLink } from "react-router-dom";
 import {
   LayoutDashboard, Package, MapPin, QrCode,
   ClipboardList, Upload, Users,
-  Beaker, BrainCircuit, Bell, LogOut, Bot, Settings, Camera, Zap, Wifi, FlaskConical,
+  Beaker, BrainCircuit, Bell, LogOut, Bot, Settings, Camera, Zap, Wifi, FlaskConical, Download,
 } from "lucide-react";
 import {
   Sidebar as SharedSidebar, SidebarBrand, SidebarSection, SidebarItemBody, CountBadge,
@@ -41,6 +41,8 @@ const navItems: NavItem[] = [
   { to: "/import",       label: "Import",       icon: Upload,        roles: ["admin", "manager"] },
   { to: "/energy",       label: "Energy Hub",   icon: Zap,           highlight3: true },
   { to: "/users",        label: "Users",        icon: Users,         roles: ["admin", "manager"], group: "Admin" },
+  // The public download page (/download): desktop program and phone app.
+  { to: "/download",     label: "Get the app",  icon: Download },
   { to: "/settings",     label: "Settings",     icon: Settings },
 ];
 

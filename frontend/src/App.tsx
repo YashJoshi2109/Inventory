@@ -28,6 +28,7 @@ const Register      = lazy(() => import("@/pages/Register").then((m) => ({ defau
 const VerifyEmail   = lazy(() => import("@/pages/VerifyEmail").then((m) => ({ default: m.VerifyEmail })));
 const ForgotPassword = lazy(() => import("@/pages/ForgotPassword").then((m) => ({ default: m.ForgotPassword })));
 const Landing       = lazy(() => import("@/pages/Landing").then((m) => ({ default: m.Landing })));
+const Download      = lazy(() => import("@/pages/Download").then((m) => ({ default: m.Download })));
 
 // ── Query client ──────────────────────────────────────────────────────────────
 
@@ -135,6 +136,8 @@ export default function App() {
               <Route path="/register" element={<Register />} />
               <Route path="/verify-email" element={<VerifyEmail />} />
               <Route path="/forgot-password" element={<ForgotPassword />} />
+              {/* Public: the desktop program and phone app, no sign-in needed. */}
+              <Route path="/download" element={<Download />} />
               <Route
                 path="/"
                 element={(

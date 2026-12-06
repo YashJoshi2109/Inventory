@@ -8,3 +8,35 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Install steps on /download: real sequences, so each step carries its number. */
+@layer components {
+  .dl-steps {
+    counter-reset: dl-step;
+    list-style: none;
+    padding: 0;
+  }
+  .dl-steps > li {
+    counter-increment: dl-step;
+    position: relative;
+    padding-left: 2.75rem;
+    min-height: 2rem;
+  }
+  .dl-steps > li::before {
+    content: counter(dl-step);
+    position: absolute;
+    left: 0;
+    top: -0.1rem;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 9999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 0.875rem;
+    color: var(--accent-text);
+    background: rgba(var(--accent-rgb), 0.10);
+    border: 1px solid rgba(var(--accent-rgb), 0.28);
+  }
+}

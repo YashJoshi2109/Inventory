@@ -239,6 +239,9 @@ jobs:
       - name: TypeScript type-check
         run: npx tsc --noEmit
 
+      - name: Unit tests
+        run: npm test
+
       - name: ESLint
         run: npx eslint src/ --ext .ts,.tsx --max-warnings 20 || true
 
@@ -252,6 +255,31 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist/
+          retention-days: 7
+
+      # The public /download page against the production build, latest.json
+      # mocked: each device's primary action, the unavailable states, axe in
+      # light and dark, and screenshots.
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: End-to-end, /download
+        run: npm run test:e2e:download
+        env:
+          SCREENSHOT_DIR: ${{ github.workspace }}/frontend/screenshots-download
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: download-page-screenshots
+          path: frontend/screenshots-download/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: download-page-playwright-traces
+          path: frontend/test-results/
           retention-days: 7
 
   # ── Ledger: the offline program, which shares packages/ui with the frontend ──

@@ -14,6 +14,7 @@ on:
       - "backend/app/api/v1/ledger_relay.py"
       - "backend/scripts/e2e_relay_db.py"
       - ".github/workflows/desktop.yml"
+      - ".github/workflows/desktop-build.yml"
   pull_request:
     paths:
       - "desktop/**"
@@ -22,139 +23,23 @@ on:
       - "backend/app/api/v1/ledger_relay.py"
       - "backend/scripts/e2e_relay_db.py"
       - ".github/workflows/desktop.yml"
+      - ".github/workflows/desktop-build.yml"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: desktop-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # Build, unit tests, packaging, the portable-exe smoke test and the e2e suite
+  # on Windows and macOS. Defined once in desktop-build.yml, which release.yml
+  # calls too, so a release is built exactly the way CI builds it.
   build-and-e2e:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            name: windows (portable exe)
-            dist: dist:win
-          - os: macos-latest
-            name: macos (app, dmg)
-            dist: dist:mac
-    env:
-      # No auto-discovered signing identity on the runner: an unsigned build is
-      # what the lab gets, so it is what CI tests.
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: |
-            ledger/package-lock.json
-            desktop/package-lock.json
-
-      - name: Build the ledger UI bundle
-        working-directory: ledger
-        run: |
-          npm ci
-          npm run build
-
-      - name: Install desktop dependencies
-        working-directory: desktop
-        run: npm ci
-
-      - name: Typecheck
-        working-directory: desktop
-        run: npm run typecheck
-
-      - name: Unit tests (main-process cloud wiring)
-        working-directory: desktop
-        run: npm test
-
-      - name: Package
-        working-directory: desktop
-        run: npm run ${{ matrix.dist }}
-
-      - name: Assemble the Windows zip (exe + data/ + README.txt)
-        if: runner.os == 'Windows'
-        working-directory: desktop
-        run: npm run zip:win
-
-      # The portable exe unpacks itself to a temp folder and runs from there;
-      # the ledgers must still land beside the exe the user double-clicked.
-      - name: Smoke test the portable exe from the unzipped folder
-        if: runner.os == 'Windows'
-        working-directory: desktop
-        shell: pwsh
-        run: |
-          $smoke = Join-Path $env:RUNNER_TEMP 'smoke'
-          Expand-Archive release/InventoryLedger-win-x64.zip -DestinationPath $smoke -Force
-          $dir = Join-Path $smoke 'InventoryLedger'
-          $p = Start-Process -FilePath (Join-Path $dir 'InventoryLedger.exe') -WorkingDirectory $env:RUNNER_TEMP -PassThru
-          $deadline = (Get-Date).AddSeconds(90)
-          while ((Get-Date) -lt $deadline -and -not (Test-Path (Join-Path $dir 'config.ini'))) { Start-Sleep -Seconds 2 }
-          Start-Sleep -Seconds 3
-          Get-ChildItem -Recurse $dir | Select-Object -First 40 FullName | Format-Table -HideTableHeaders
-          taskkill /IM InventoryLedger.exe /T /F | Out-Null
-          if (-not (Test-Path (Join-Path $dir 'config.ini'))) { throw 'no config.ini beside the exe' }
-          $ledgers = Get-ChildItem (Join-Path $dir 'data') -Filter 'log_INV*.csv'
-          if (-not $ledgers) { throw 'no ledger in data/ beside the exe' }
-          Write-Host "portable exe wrote $($ledgers.Name) beside itself"
-
-      # The fixture prefers the packaged binary in release/, so this drives the
-      # program that ships: win-unpacked/InventoryLedger.exe (what the portable
-      # exe unpacks) or Inventory Ledger.app.
-      - name: End-to-end against the packaged program
-        working-directory: desktop
-        run: npm run test:e2e
-
-      - name: Screenshots (light and dark)
-        if: always()
-        working-directory: desktop
-        env:
-          SCREENSHOT_DIR: ${{ github.workspace }}/desktop/screenshots
-        run: npm run screenshots
-
-      - name: Artifact sizes
-        if: always()
-        working-directory: desktop
-        shell: bash
-        run: ls -la release | grep -Ei '\.(exe|zip|dmg)$' || true
-
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows'
-        with:
-          name: InventoryLedger-windows
-          path: |
-            desktop/release/InventoryLedger-win-x64.zip
-            desktop/release/InventoryLedger.exe
-          retention-days: 30
-
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS'
-        with:
-          name: InventoryLedger-macos
-          path: |
-            desktop/release/*.dmg
-            desktop/release/*.zip
-          retention-days: 30
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: screenshots-${{ runner.os }}
-          path: desktop/screenshots/
-          retention-days: 14
-
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: playwright-traces-${{ runner.os }}
-          path: desktop/test-results/
-          retention-days: 7
+    name: build
+    uses: ./.github/workflows/desktop-build.yml
 
   # Cloud sync end to end: the desktop program (source build, under Xvfb), a
   # real backend on a PostgreSQL service container, and the phone build in a

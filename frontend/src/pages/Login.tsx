@@ -533,6 +533,10 @@ export function Login() {
           {" · "}
           <Link to="/verify-email" className="font-medium transition-opacity hover:opacity-70" style={{ color: "var(--accent)" }}>Verify email</Link>
         </p>
+        <p className="text-center text-sm mt-3" style={{ color: "var(--text-muted)" }}>
+          Working offline or at a scan station?{" "}
+          <Link to="/download" className="font-medium transition-opacity hover:opacity-70" style={{ color: "var(--accent)" }}>Get the desktop or phone app</Link>
+        </p>
         <p className="text-center text-xs mt-3" style={{ color: "var(--text-muted)", opacity: 0.6 }}>
           SEAR Lab Inventory Control System v1.0
         </p>
