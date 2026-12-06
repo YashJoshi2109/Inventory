@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import toast from "react-hot-toast";
 import { ArrowLeft, QrCode, Printer, Barcode } from "lucide-react";
 import { itemsApi } from "@/api/items";
+import { ledgerApi, describeLedgerRow } from "@/api/ledger";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -51,6 +52,15 @@ export function ItemDetail() {
     queryFn: () => itemsApi.getBarcodeMeta(itemId),
     enabled: Number.isFinite(itemId) && !!item,
     staleTime: Infinity,
+  });
+
+  // What phones and lab computers last recorded for this item. Read only:
+  // it never changes the stock above, which comes from the cloud's own events.
+  const { data: ledger } = useQuery({
+    queryKey: ["item-ledger", itemId],
+    queryFn: () => ledgerApi.activity({ item_id: itemId, limit: 5 }),
+    enabled: Number.isFinite(itemId) && !!item,
+    retry: false,
   });
 
   const status = useMemo(() => {
@@ -196,6 +206,33 @@ export function ItemDetail() {
           </div>
         )}
 
+      </Card>
+
+      <Card className="p-5" data-testid="item-ledger">
+        <h3 className="text-sm font-semibold text-slate-200 mb-1">In the offline ledger</h3>
+        <p className="text-xs text-slate-400 mb-3">
+          Scans from phones and lab computers, as recorded. They do not change the stock below.
+        </p>
+        {!ledger?.rows.length ? (
+          <p className="text-sm text-slate-500">No phone or lab computer has scanned this item yet.</p>
+        ) : (
+          <>
+            {ledger.latest_whereabouts && (
+              <p className="text-sm text-slate-200 mb-2">
+                Last seen: {describeLedgerRow(ledger.latest_whereabouts)}, by {ledger.latest_whereabouts.user || "someone"}
+                {" "}on {new Date(ledger.latest_whereabouts.datetime_utc).toLocaleString()}.
+              </p>
+            )}
+            <ul className="space-y-1.5">
+              {ledger.rows.map((r) => (
+                <li key={r.event_id} className="text-xs text-slate-400">
+                  <span className="font-mono">{new Date(r.datetime_utc).toLocaleString()}</span>
+                  {" "}{describeLedgerRow(r)} · {r.user || "—"} · <span className="font-mono">{r.device_id}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </Card>
 
       <Card className="p-5">

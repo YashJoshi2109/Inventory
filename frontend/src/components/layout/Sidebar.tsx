@@ -3,7 +3,7 @@ import { NavLink } from "react-router-dom";
 import {
   LayoutDashboard, Package, MapPin, QrCode,
   ClipboardList, Upload, Users,
-  Beaker, BrainCircuit, Bell, LogOut, Bot, Settings, Camera, Zap, Wifi, FlaskConical, Download,
+  Beaker, BrainCircuit, Bell, LogOut, Bot, Settings, Camera, Zap, Wifi, FlaskConical, Download, BookOpenCheck,
 } from "lucide-react";
 import {
   Sidebar as SharedSidebar, SidebarBrand, SidebarSection, SidebarItemBody, CountBadge,
@@ -36,6 +36,7 @@ const navItems: NavItem[] = [
   { to: "/copilot",      label: "AI Copilot",   icon: Bot,           highlight2: true },
   { to: "/ai",           label: "AI Insights",  icon: BrainCircuit },
   { to: "/transactions", label: "Transactions", icon: ClipboardList, group: "Manage" },
+  { to: "/ledger-activity", label: "Ledger",    icon: BookOpenCheck },
   { to: "/alerts",       label: "Alerts",       icon: Bell },
   { to: "/locations",    label: "Locations",    icon: MapPin },
   { to: "/import",       label: "Import",       icon: Upload,        roles: ["admin", "manager"] },

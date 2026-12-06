@@ -30,6 +30,7 @@
  */
 import { batches, planCloudPush, selectCloudPull, type CloudManifest, type CloudRow } from "../core/cloudSync.ts";
 import type { EventRow, ItemRow } from "../core/schema.ts";
+import type { LocationCatalog } from "../core/locations.ts";
 import type { CloudChannel, CloudSyncReport, CloudSyncStatus, ImportRows } from "./types.ts";
 
 /** The subset of Web Storage this needs, so tests can pass a Map-backed one. */
@@ -70,9 +71,13 @@ interface Persisted {
   lastSyncedUtc: string | null;
   lastAttemptUtc: string | null;
   lastError: string | null;
+  /** The cloud's places as last fetched, kept so they scan offline. */
+  catalog: LocationCatalog | null;
 }
 
-const EMPTY: Persisted = { token: "", label: "", cursor: 0, lastSyncedUtc: null, lastAttemptUtc: null, lastError: null };
+const EMPTY: Persisted = {
+  token: "", label: "", cursor: 0, lastSyncedUtc: null, lastAttemptUtc: null, lastError: null, catalog: null,
+};
 
 class RelayError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -161,6 +166,7 @@ export class CloudSync implements CloudChannel {
       cursor: s.cursor,
       requests: this.requests,
       notice: this.notice,
+      catalog: s.catalog,
     };
   }
 
@@ -308,6 +314,17 @@ export class CloudSync implements CloudChannel {
         cursor = Number(page.next_cursor ?? cursor);
         this.save({ cursor });
         if (!page.has_more) break;
+      }
+      // The cloud's places, so its printed shelf labels scan as places here.
+      // Derived by the cloud on each call; an older cloud without the route
+      // leaves the catalog this device already holds.
+      try {
+        const cat = await this.call("/ledger/locations", { token: state.token });
+        if (cat && typeof cat.locations === "object" && cat.locations) {
+          this.save({ catalog: { locations: cat.locations, aliases: cat.aliases ?? {} } });
+        }
+      } catch (e) {
+        if (e instanceof RelayError && e.status === 401) throw e;
       }
       report.ok = true;
       this.save({ lastSyncedUtc: at, lastAttemptUtc: at, lastError: null });

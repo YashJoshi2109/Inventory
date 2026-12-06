@@ -73,8 +73,12 @@ evidence before merge.
    ledger model one at a time.
    *The relay half is built: `ledger_devices` and `ledger_rows` (migration 013), push own rows
    and pull by cursor under `/api/v1/ledger`. The table is named `ledger_rows`, not
-   `ledger_events`, because it holds item rows as well as event rows. The dashboard does not
-   read it yet.*
+   `ledger_events`, because it holds item rows as well as event rows.*
+   *Cloud writes as ledger rows are built (`feat/cloud-ledger-bridge`, Dec 2026): the cloud app is
+   a ledger device that publishes its real items, events and opening balances to the relay through
+   a trigger-filled outbox, phones and laptops load the lab's inventory from it, and the cloud app
+   shows phone and laptop scans read-only (Ledger page, item card). Two-way stock reconciliation
+   is not built. Design, mapping and rollout: `docs/LEDGER_CLOUD_BRIDGE.md`.*
 6. **Dr. Jones's baseline restyled to match** — blocked until the account has push access to
    `sear-labs/raid-ledger-baseline`. The integration branch `integration/jones-acceptance`
    (331 tests green) is waiting there.

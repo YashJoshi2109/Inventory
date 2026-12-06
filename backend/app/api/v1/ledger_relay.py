@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import secrets
 from datetime import datetime, timezone
@@ -46,16 +47,22 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy import BigInteger, cast, func, select, text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import CurrentUser
+from app.core.config import settings
 from app.core.database import DbSession
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.security import decode_token
-from app.models.ledger import LedgerDevice, LedgerRow
+from app.models.item import Item, ItemBarcode
+from app.models.ledger import LedgerDevice, LedgerLocationMap, LedgerRow
+from app.models.location import Area, Location, LocationBarcode
 from app.models.user import User
 from app.repositories.user_repo import UserRepository
+from app.services import ledger_publisher
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/ledger", tags=["ledger relay"])
 _bearer = HTTPBearer(auto_error=False)
 
@@ -212,6 +219,7 @@ async def device_me(principal: PrincipalDep) -> dict[str, Any]:
 async def list_devices(principal: PrincipalDep, session: DbSession) -> dict[str, Any]:
     """The relay's manifest: every device, with rows held and highest seq per file kind."""
     _limit(pull_limiter, principal.key)
+    await _publish_pending(session)
     seq_expr = func.max(cast(func.substring(LedgerRow.event_id, r"([0-9]+)$"), BigInteger))
     counts = (await session.execute(
         select(LedgerRow.device_id, LedgerRow.kind, func.count(), seq_expr, func.max(LedgerRow.received_at))
@@ -409,6 +417,7 @@ async def pull_rows(
 ) -> dict[str, Any]:
     """Rows after a cursor, oldest first. The caller keeps `next_cursor` and asks again while `has_more`."""
     _limit(pull_limiter, principal.key)
+    await _publish_pending(session)
     found = (await session.execute(
         select(LedgerRow).where(LedgerRow.id > since).order_by(LedgerRow.id).limit(limit + 1)
     )).scalars().all()
@@ -424,3 +433,263 @@ async def pull_rows(
         "next_cursor": page[-1].id if page else since,
         "has_more": len(found) > limit,
     }
+
+
+# -- the cloud app as a ledger device (app/services/ledger_publisher.py) ----------
+
+async def _publish_pending(session: AsyncSession) -> None:
+    """Deliver the cloud's pending outbox rows before a pull, in a transaction of its own.
+
+    A failure here never fails the pull: the rows stay pending and the next
+    pull, or an admin, delivers them. It commits before the pull reads, so the
+    pull sees what it published.
+    """
+    if not settings.LEDGER_PUBLISH_ON_PULL or session.bind.dialect.name != "postgresql":
+        return
+    try:
+        async with AsyncSession(bind=session.bind, expire_on_commit=False) as own:
+            async with own.begin():
+                if await ledger_publisher.has_pending(own):
+                    await ledger_publisher.deliver(own)
+    except Exception as exc:  # logged, never raised to a phone
+        log.warning("cloud ledger delivery before pull failed: %s", exc)
+
+
+def _require_admin(principal: Principal) -> User:
+    user = principal.user
+    if user is None or not (user.is_superuser or "admin" in user.role_names):
+        raise HTTPException(status_code=403, detail="an admin's sign-in is required")
+    return user
+
+
+@router.get("/locations")
+async def locations(principal: PrincipalDep, session: DbSession) -> dict[str, Any]:
+    """The lab's places as ledger location codes: {locations: code -> label, aliases: printed value -> code}.
+
+    Derived from the cloud app's locations on every call, never stored. A
+    device merges it under its own configured places (a printed label it
+    already knows keeps its printed name) and keeps it for offline use.
+    """
+    _limit(pull_limiter, principal.key)
+    return await ledger_publisher.location_catalog(session)
+
+
+@router.post("/cloud/backfill")
+async def cloud_backfill(principal: PrincipalDep, session: DbSession) -> dict[str, Any]:
+    """Admin: register the cloud app as a ledger device and publish everything it holds.
+
+    Idempotent: a second run publishes nothing new (see the publisher).
+    """
+    _require_admin(principal)
+    report = await ledger_publisher.backfill(session)
+    return report.as_dict()
+
+
+@router.post("/cloud/deliver")
+async def cloud_deliver(principal: PrincipalDep, session: DbSession) -> dict[str, Any]:
+    """Admin: deliver pending outbox rows now (pulls also do this)."""
+    _require_admin(principal)
+    return (await ledger_publisher.deliver(session, limit=None)).as_dict()
+
+
+@router.get("/cloud/status")
+async def cloud_status(principal: PrincipalDep, session: DbSession) -> dict[str, Any]:
+    """Admin: the cloud device's id and what it has published, is owed, or could not publish."""
+    _require_admin(principal)
+    return await ledger_publisher.outbox_status(session)
+
+
+class LocationMapping(BaseModel):
+    # A printed ledger code such as LOC-BACK-A1, or null to clear the ruling.
+    ledger_code: str | None = Field(default=None, max_length=64)
+
+
+async def _mapping_rows(session: AsyncSession) -> list[dict[str, Any]]:
+    mapping = await ledger_publisher.location_map(session)
+    rows = (await session.execute(
+        select(Location.id, Location.code, Location.name, Area.name)
+        .join(Area, Area.id == Location.area_id)
+        .where(Location.owner_id.is_(None), Location.is_active.is_(True))
+        .order_by(Location.code)
+    )).all()
+    labels: dict[int, list[str]] = {}
+    for loc_id, value in (await session.execute(
+        select(LocationBarcode.location_id, LocationBarcode.barcode_value)
+        .where(LocationBarcode.location_id.in_([r[0] for r in rows] or [0]))
+        .order_by(LocationBarcode.id)
+    )).all():
+        labels.setdefault(loc_id, []).append(value)
+    out = []
+    for loc_id, code, name, area in rows:
+        default = ledger_publisher.ledger_location_code(code)
+        out.append({
+            "location_id": loc_id, "code": code, "name": name, "area": area,
+            "printed_labels": labels.get(loc_id, []),
+            "default_code": default,
+            "ledger_code": mapping.get(loc_id),
+            "publishes_as": mapping.get(loc_id) or default,
+        })
+    return out
+
+
+@router.get("/cloud/locations")
+async def cloud_locations(principal: PrincipalDep, session: DbSession) -> dict[str, Any]:
+    """Each real cloud location, the ledger code it publishes as, and the lab's ruling if any.
+
+    Unmapped is the default and is not a guess: the cloud's shelves and the
+    ledger's printed labels were made separately, and only someone in the lab
+    can say which are the same place.
+    """
+    if principal.user is None:
+        raise HTTPException(status_code=403, detail="a signed-in user is required")
+    rows = await _mapping_rows(session)
+    return {"locations": rows, "unmapped": sum(1 for r in rows if not r["ledger_code"])}
+
+
+@router.put("/cloud/locations/{location_id}")
+async def set_cloud_location(
+    location_id: int, body: LocationMapping, principal: PrincipalDep, session: DbSession,
+) -> dict[str, Any]:
+    """Admin: rule that a cloud location is a printed ledger place, or clear the ruling.
+
+    Applies to rows published from now on; rows already in the relay are
+    permanent (a correction row is the ledger's way to change one).
+    """
+    user = _require_admin(principal)
+    loc = (await session.execute(
+        select(Location).where(Location.id == location_id, Location.owner_id.is_(None))
+    )).scalar_one_or_none()
+    if loc is None:
+        raise HTTPException(status_code=404, detail="no such location")
+    existing = (await session.execute(
+        select(LedgerLocationMap).where(LedgerLocationMap.location_id == location_id)
+    )).scalar_one_or_none()
+    code = (body.ledger_code or "").strip().upper()
+    if not code:
+        if existing is not None:
+            await session.delete(existing)
+    else:
+        if not ledger_publisher.LEDGER_CODE_RE.match(code):
+            raise HTTPException(status_code=422, detail="a ledger location code looks like LOC-BACK-A1")
+        taken = (await session.execute(
+            select(LedgerLocationMap.location_id).where(
+                LedgerLocationMap.ledger_code == code, LedgerLocationMap.location_id != location_id)
+        )).scalar_one_or_none()
+        if taken is not None:
+            raise HTTPException(status_code=409, detail=f"{code} is already mapped to another cloud location")
+        if existing is None:
+            session.add(LedgerLocationMap(location_id=location_id, ledger_code=code, updated_by=user.id))
+        else:
+            existing.ledger_code, existing.updated_by, existing.updated_at = code, user.id, _now()
+    await session.flush()
+    return next(r for r in await _mapping_rows(session) if r["location_id"] == location_id)
+
+
+def _whereabouts(row: dict[str, str]) -> bool:
+    return row.get("command_context") in ("place", "checkout", "return", "count")
+
+
+@router.get("/activity")
+async def activity(
+    principal: PrincipalDep,
+    session: DbSession,
+    item_id: Annotated[int | None, Query(ge=1)] = None,
+    before: Annotated[int | None, Query(ge=1)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> dict[str, Any]:
+    """Read-only: what phones and laptops have recorded, newest first.
+
+    Rows the cloud app published itself are left out; this is the other
+    direction. Each row is matched to a cloud item when its value is that
+    item's ledger id or one of its barcodes (a GTIN in any length). Nothing
+    here changes Postgres stock: the ledger's status is derived on the
+    devices, and a scan that disagrees with the cloud's stock is shown, not
+    applied.
+    """
+    _limit(pull_limiter, principal.key)
+    cloud = await ledger_publisher.cloud_device_id(session)
+    q = (select(LedgerRow).where(LedgerRow.device_id != cloud, LedgerRow.kind == "log")
+         .order_by(LedgerRow.id.desc()).limit(limit))
+    if before:
+        q = q.where(LedgerRow.id < before)
+
+    focus: Item | None = None
+    if item_id is not None:
+        focus = (await session.execute(
+            select(Item).where(Item.id == item_id, Item.owner_id.is_(None))
+        )).scalar_one_or_none()
+        if focus is None:
+            raise HTTPException(status_code=404, detail="no such item")
+        own = await _identifier_keys(session, [focus.id])
+        q = q.where(func.upper(cast(LedgerRow.row_json, JSONB)["value"].astext).in_(sorted(own)))
+
+    found = (await session.execute(q)).scalars().all()
+    rows = [(r, json.loads(r.row_json)) for r in found]
+    keys = await _identifier_keys(session, None, values=[d.get("value", "") for _, d in rows])
+    item_ids = set(keys.values())
+    items = {
+        i.id: i for i in (await session.execute(select(Item).where(Item.id.in_(item_ids)))).scalars().all()
+    } if item_ids else {}
+    catalog = (await ledger_publisher.location_catalog(session))["locations"]
+
+    def match(value: str) -> dict[str, Any] | None:
+        v = (value or "").strip().upper()
+        iid = keys.get(v) or keys.get(ledger_publisher.gtin14(v) or "")
+        it = items.get(iid) if iid else None
+        if it is None:
+            return None
+        return {"id": it.id, "sku": it.sku, "name": it.name, "ledger_item_id": it.ledger_item_id}
+
+    out = [
+        {
+            "cursor": r.id, "device_id": r.device_id, "received_at": r.received_at,
+            "event_id": d.get("event_id", ""), "user": d.get("user", ""),
+            "datetime_utc": d.get("datetime_utc", ""), "event_type": d.get("event_type", ""),
+            "value": d.get("value", ""), "location_context": d.get("location_context", ""),
+            "location_label": catalog.get((d.get("location_context") or "").upper()),
+            "command_context": d.get("command_context", ""), "notes": d.get("notes", ""),
+            "item": match(d.get("value", "")),
+        }
+        for r, d in rows
+    ]
+    body: dict[str, Any] = {
+        "cloud_device_id": cloud,
+        "rows": out,
+        "next_before": found[-1].id if len(found) == limit else None,
+    }
+    if focus is not None:
+        body["latest_whereabouts"] = next(
+            (o for o, (_, d) in zip(out, rows) if _whereabouts(d)), None)
+    return body
+
+
+async def _identifier_keys(
+    session: AsyncSession, item_ids: list[int] | None, values: list[str] | None = None,
+) -> dict[str, int]:
+    """Upper-cased identifier -> real cloud item id: ledger ids, barcodes, and barcodes as GTIN-14."""
+    out: dict[str, int] = {}
+    iq = select(Item.id, Item.ledger_item_id).where(Item.owner_id.is_(None))
+    bq = (select(ItemBarcode.item_id, ItemBarcode.barcode_value)
+          .join(Item, Item.id == ItemBarcode.item_id).where(Item.owner_id.is_(None)))
+    if item_ids is not None:
+        iq = iq.where(Item.id.in_(item_ids))
+        bq = bq.where(ItemBarcode.item_id.in_(item_ids))
+    elif values is not None:
+        wanted = {(v or "").strip().upper() for v in values if v}
+        if not wanted:
+            return out
+        iq = iq.where(func.upper(Item.ledger_item_id).in_(wanted))
+        # A GTIN-14 scan matches a barcode stored shorter, so barcodes are
+        # read whole when any scanned value is all digits.
+        if not any(w.isdigit() for w in wanted):
+            bq = bq.where(func.upper(ItemBarcode.barcode_value).in_(wanted))
+    for iid, lid in (await session.execute(iq)).all():
+        out.setdefault(lid.upper(), iid)
+    for iid, value in (await session.execute(bq)).all():
+        v = (value or "").strip().upper()
+        if v:
+            out.setdefault(v, iid)
+            g = ledger_publisher.gtin14(v)
+            if g:
+                out.setdefault(g, iid)
+    return out

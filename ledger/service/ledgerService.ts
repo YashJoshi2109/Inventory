@@ -26,7 +26,10 @@ import {
   type CloudChannel, type CloudSyncReport, type CloudSyncStatus,
 } from "./types.ts";
 import { LocalPinVerifier, type PinVerifier } from "./pin.ts";
-import { COMMAND_IDLE_SECONDS, commandFor, type CommandVerb } from "../core/locations.ts";
+import {
+  COMMAND_IDLE_SECONDS, canonicalLocationCode, commandFor, mergeLocationCatalog,
+  type CommandVerb, type LocationCatalog,
+} from "../core/locations.ts";
 import { parseCatalog } from "../core/catalog.ts";
 
 /**
@@ -131,12 +134,21 @@ export class LedgerService {
    * case-sensitive lookup would silently stop recognising every place label.
    */
   private readonly locationIndex: Map<string, string>;
+  /**
+   * Printed values that mean a configured place: the cloud app's QR labels
+   * (`LOC:A1`, `LOC:A1` -> `LOC-A1`) and any other value its catalog lists.
+   * Upper-cased value -> upper-cased code.
+   */
+  private readonly locationAliases = new Map<string, string>();
   /** addItem calls queue behind this so two never read the same max id. */
   private itemAllocation: Promise<void> = Promise.resolve();
 
   constructor(opts: LedgerServiceOptions) {
     this.store = opts.store;
-    this.config = opts.config ?? DEFAULT_CONFIG;
+    // A copy: the cloud's places are merged into this instance's locations,
+    // and must never leak into the shared default.
+    const base = opts.config ?? DEFAULT_CONFIG;
+    this.config = { ...base, locations: { ...base.locations } };
     this.locationIndex = new Map(
       Object.keys(this.config.locations).map((code) => [code.trim().toUpperCase(), code]),
     );
@@ -146,6 +158,39 @@ export class LedgerService {
       ?? new LocalPinVerifier(() => this.config.adminPinSha256 ?? "", this.nowMs);
     this.syncChannel = opts.sync ?? null;
     this.cloudChannel = opts.cloud ?? null;
+    this.applyLocationCatalog(this.cloudChannel?.status().catalog ?? null);
+  }
+
+  /**
+   * Take the cloud app's places in, under the configured ones (a printed lab
+   * label keeps its printed name). Called at start with what the cloud channel
+   * kept from the last sync, and after every sync. Adds, never removes: a
+   * place a past row names keeps its label even if the cloud drops it.
+   */
+  applyLocationCatalog(catalog: LocationCatalog | null): void {
+    if (!catalog) return;
+    const merged = mergeLocationCatalog(this.config.locations, catalog);
+    for (const [code, label] of Object.entries(merged.locations)) {
+      const key = code.trim().toUpperCase();
+      if (this.locationIndex.has(key)) continue;
+      this.config.locations[code] = label;
+      this.locationIndex.set(key, code);
+    }
+    for (const [value, code] of Object.entries(merged.aliases)) this.locationAliases.set(value, code);
+  }
+
+  /** True when the code is one of the configured places (aliases are for scans, not for typed codes). */
+  private knownLocation(upper: string): boolean {
+    return this.locationIndex.has(upper);
+  }
+
+  /** The configured place a scanned value names, upper-cased, or null. */
+  private placeFor(upper: string): string | null {
+    if (this.locationIndex.has(upper)) return upper;
+    const alias = this.locationAliases.get(upper);
+    if (alias && this.locationIndex.has(alias)) return alias;
+    const canonical = canonicalLocationCode(upper);
+    return this.locationIndex.has(canonical) ? canonical : null;
   }
 
   // -- session -------------------------------------------------------------
@@ -197,11 +242,6 @@ export class LedgerService {
     return (key !== undefined ? this.config.locations[key] : undefined) ?? code;
   }
 
-  /** True when the scanned value is one of the configured places. */
-  private knownLocation(upper: string): boolean {
-    return this.locationIndex.has(upper);
-  }
-
   meta(): Promise<StoreMeta> { return this.store.meta(); }
 
   // -- classification ------------------------------------------------------
@@ -217,7 +257,8 @@ export class LedgerService {
     const command = commandFor(upper);
     if (command) return { kind: "command", value: upper, command };
 
-    if (this.knownLocation(upper)) return { kind: "location", value: upper };
+    const place = this.placeFor(upper);
+    if (place) return { kind: "location", value: place };
 
     const gs1 = parseGs1(code);
     if (gs1?.gtin) {
@@ -691,6 +732,7 @@ export class LedgerService {
   /** Rows the cloud channel already brought, into the store. Makes no request. */
   async takeInCloud(): Promise<{ itemsAdded: number; eventsAdded: number; collisions: string[] }> {
     if (!this.cloudChannel?.takeIn) return { itemsAdded: 0, eventsAdded: 0, collisions: [] };
+    this.applyLocationCatalog(this.cloudChannel.status().catalog ?? null);
     return this.cloudChannel.takeIn((rows) => this.store.importRows(rows));
   }
 
@@ -702,7 +744,9 @@ export class LedgerService {
   async syncCloud(): Promise<CloudSyncReport> {
     if (!this.cloudChannel) throw new Error("this build does not sync through the cloud");
     const [items, events] = await Promise.all([this.store.getItems(), this.store.getEvents()]);
-    return this.cloudChannel.sync({ items, events }, (rows) => this.store.importRows(rows));
+    const report = await this.cloudChannel.sync({ items, events }, (rows) => this.store.importRows(rows));
+    this.applyLocationCatalog(this.cloudChannel.status().catalog ?? null);
+    return report;
   }
 
   // -- catalog import ------------------------------------------------------

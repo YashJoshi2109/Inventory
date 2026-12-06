@@ -1,0 +1,559 @@
+{
+ "catalog": {
+  "aliases": {
+   "LOC:A1": "LOC-A1",
+   "LOC:A2": "LOC-A2",
+   "LOC:B1": "LOC-B1",
+   "LOC:C1": "LOC-C1",
+   "LOC:D2": "LOC-D2"
+  },
+  "locations": {
+   "LOC-A1": "Shelf A1 (Woolf Hall SEAR Lab)",
+   "LOC-A2": "Shelf A2 (Woolf Hall SEAR Lab)",
+   "LOC-B1": "Shelf B1 (Woolf Hall SEAR Lab)",
+   "LOC-C1": "Shelf C1 (Woolf Hall SEAR Lab)",
+   "LOC-D2": "Shelf D2 (Woolf Hall SEAR Lab)",
+   "LOC-F1": "Shelf F1 (Woolf Hall SEAR Lab)",
+   "LOC-G3": "Shelf G3 (Woolf Hall SEAR Lab)"
+  }
+ },
+ "rows": [
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-I-000001",
+   "kind": "items",
+   "row": {
+    "action": "add",
+    "category": "IT & Networking",
+    "datetime_utc": "2026-10-01T15:00:00Z",
+    "description": "Hard disk drive",
+    "epc": "",
+    "event_id": "INV-C10UD0-I-000001",
+    "gtin": "",
+    "item_id": "ITM-C10UD0-0001",
+    "serial_number": "E280111222233344440027",
+    "user": "cloud-app"
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-I-000003",
+   "kind": "items",
+   "row": {
+    "action": "add",
+    "category": "Field & Test Equipment",
+    "datetime_utc": "2026-10-01T15:01:00Z",
+    "description": "Infrared body thermometer",
+    "epc": "",
+    "event_id": "INV-C10UD0-I-000003",
+    "gtin": "",
+    "item_id": "ITM-C10UD0-0003",
+    "serial_number": "E280111222233344440028",
+    "user": "cloud-app"
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-I-000005",
+   "kind": "items",
+   "row": {
+    "action": "add",
+    "category": "Printing & Scanning",
+    "datetime_utc": "2026-10-01T15:02:00Z",
+    "description": "Zebra label printer",
+    "epc": "",
+    "event_id": "INV-C10UD0-I-000005",
+    "gtin": "",
+    "item_id": "ITM-C10UD0-0005",
+    "serial_number": "E280111222233344440030",
+    "user": "cloud-app"
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-I-000008",
+   "kind": "items",
+   "row": {
+    "action": "add",
+    "category": "Wearables & Communications",
+    "datetime_utc": "2026-10-01T15:03:00Z",
+    "description": "Walkie talkie",
+    "epc": "",
+    "event_id": "INV-C10UD0-I-000008",
+    "gtin": "",
+    "item_id": "ITM-C10UD0-0007",
+    "serial_number": "E280111222233344440031",
+    "user": "cloud-app"
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-I-000010",
+   "kind": "items",
+   "row": {
+    "action": "add",
+    "category": "Field & Test Equipment",
+    "datetime_utc": "2026-10-01T15:04:00Z",
+    "description": "Field black box",
+    "epc": "",
+    "event_id": "INV-C10UD0-I-000010",
+    "gtin": "",
+    "item_id": "ITM-C10UD0-0009",
+    "serial_number": "E280111222233344440032",
+    "user": "cloud-app"
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-I-000012",
+   "kind": "items",
+   "row": {
+    "action": "add",
+    "category": "General Supplies",
+    "datetime_utc": "2026-10-01T15:05:00Z",
+    "description": "Brown shipping box",
+    "epc": "",
+    "event_id": "INV-C10UD0-I-000012",
+    "gtin": "00012345678905",
+    "item_id": "ITM-C10UD0-0011",
+    "serial_number": "",
+    "user": "cloud-app"
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-I-000014",
+   "kind": "items",
+   "row": {
+    "action": "add",
+    "category": "IT & Networking",
+    "datetime_utc": "2026-10-01T15:06:00Z",
+    "description": "RFID patch antenna",
+    "epc": "3074257BF7194E4000001A85",
+    "event_id": "INV-C10UD0-I-000014",
+    "gtin": "",
+    "item_id": "ITM-C10UD0-0013",
+    "serial_number": "SEAR017",
+    "user": "cloud-app"
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-I-000017",
+   "kind": "items",
+   "row": {
+    "action": "add",
+    "category": "IT & Networking",
+    "datetime_utc": "2026-10-01T15:07:00Z",
+    "description": "Spare hard disk drive",
+    "epc": "",
+    "event_id": "INV-C10UD0-I-000017",
+    "gtin": "",
+    "item_id": "ITM-C10UD0-0015",
+    "serial_number": "",
+    "user": "cloud-app"
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-I-000018",
+   "kind": "items",
+   "row": {
+    "action": "add",
+    "category": "Field & Test Equipment",
+    "datetime_utc": "2026-10-01T15:08:00Z",
+    "description": "Oscilloscope probe kit",
+    "epc": "",
+    "event_id": "INV-C10UD0-I-000018",
+    "gtin": "",
+    "item_id": "ITM-C10UD0-0017",
+    "serial_number": "E280111222233344440040",
+    "user": "cloud-app"
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000010",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:00:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000010",
+    "event_type": "gtin",
+    "location_context": "LOC-A1",
+    "notes": "cloud STOCK_IN qty=2; via scan",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "10",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0001",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000011",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:01:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000011",
+    "event_type": "gtin",
+    "location_context": "LOC-B1",
+    "notes": "cloud STOCK_IN qty=10; via scan",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "11",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0003",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000012",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:02:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000012",
+    "event_type": "gtin",
+    "location_context": "LOC-C1",
+    "notes": "cloud TRANSFER qty=3 from LOC-B1; via scan",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "12",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0003",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000013",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:03:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000013",
+    "event_type": "gtin",
+    "location_context": "LOC-A2",
+    "notes": "cloud STOCK_IN qty=1; via manual",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "13",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0005",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000014",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:04:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000014",
+    "event_type": "gtin",
+    "location_context": "LOC-D2",
+    "notes": "cloud TRANSFER qty=1 from LOC-A2; via scan",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "14",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0005",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000015",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:05:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000015",
+    "event_type": "gtin",
+    "location_context": "LOC-F1",
+    "notes": "cloud STOCK_IN qty=4; via manual",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "15",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0007",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000016",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:06:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000016",
+    "event_type": "gtin",
+    "location_context": "LOC-F1",
+    "notes": "cloud STOCK_OUT qty=1 from LOC-F1; via smart_scan; reason: Smart scan removal; 3 remain there",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "16",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0007",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000017",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:07:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000017",
+    "event_type": "gtin",
+    "location_context": "LOC-G3",
+    "notes": "cloud STOCK_IN qty=3; via manual",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "17",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0009",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000018",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:08:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000018",
+    "event_type": "gtin",
+    "location_context": "",
+    "notes": "cloud STOCK_OUT qty=3 from LOC-G3; via manual; reason: Manual removal; none left in stock; whereabouts not asserted",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "18",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0009",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000019",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:09:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000019",
+    "event_type": "gtin",
+    "location_context": "LOC-A1",
+    "notes": "cloud STOCK_IN qty=5; via manual",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "19",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0011",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000020",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:10:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000020",
+    "event_type": "gtin",
+    "location_context": "LOC-B1",
+    "notes": "cloud STOCK_IN qty=2; via manual",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "20",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0011",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000021",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:11:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000021",
+    "event_type": "gtin",
+    "location_context": "LOC-B1",
+    "notes": "cloud STOCK_OUT qty=5 from LOC-A1; via scan; the remaining 2 are on LOC-B1",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "21",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0011",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000022",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:12:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000022",
+    "event_type": "gtin",
+    "location_context": "LOC-C1",
+    "notes": "cloud IMPORT qty=1; via import",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "22",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0013",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000023",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:13:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000023",
+    "event_type": "gtin",
+    "location_context": "LOC-C1",
+    "notes": "cloud ADJUSTMENT qty=1 (adjusted up); via manual; reason: found during audit",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "23",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0013",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000024",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "count",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T16:14:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000024",
+    "event_type": "gtin",
+    "location_context": "LOC-C1",
+    "notes": "cloud CYCLE_COUNT qty=2; via manual",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "24",
+    "user": "lab-manager",
+    "value": "ITM-C10UD0-0013",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  },
+  {
+   "device_id": "INV-C10UD0",
+   "event_id": "INV-C10UD0-000025",
+   "kind": "log",
+   "row": {
+    "antenna_id": "",
+    "avg_rssi_dbm": "",
+    "command_context": "place",
+    "confidence": "",
+    "datetime_utc": "2026-10-01T15:00:00Z",
+    "device_id": "INV-C10UD0",
+    "event_id": "INV-C10UD0-000025",
+    "event_type": "gtin",
+    "location_context": "LOC-D2",
+    "notes": "cloud opening balance qty=3; stock recorded in the cloud with no event history",
+    "read_count": "",
+    "reader_id": "",
+    "seq": "25",
+    "user": "cloud-app",
+    "value": "ITM-C10UD0-0017",
+    "window_end_utc": "",
+    "window_start_utc": ""
+   }
+  }
+ ]
+}

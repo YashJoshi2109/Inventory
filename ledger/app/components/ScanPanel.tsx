@@ -7,6 +7,7 @@ import type { LedgerService } from "../../service/ledgerService.ts";
 import type { ScanOutcome } from "../../service/types.ts";
 import { CameraScanner } from "./CameraScanner.tsx";
 import { ScanGuide } from "./ScanGuide.tsx";
+import { LoadFromCloudButton, type CloudLoad } from "./CloudFirstRun.tsx";
 
 /** Per-device memory for the guide: a convenience, so storage may be missing. */
 const GUIDE_KEY = "ledger-scan-guide";
@@ -43,7 +44,7 @@ interface HistoryEntry { seq: number; raw: string; summary: string; tone: Tone }
 type Tone = "success" | "warning" | "danger" | "primary";
 
 export function ScanPanel({
-  service, user, onChanged, ledgerEmpty, onOpenCodes, onPrint,
+  service, user, onChanged, ledgerEmpty, onOpenCodes, onPrint, cloudLoad,
 }: {
   service: LedgerService;
   user: string;
@@ -52,6 +53,8 @@ export function ScanPanel({
   ledgerEmpty: boolean;
   onOpenCodes: (view: "places" | "commands" | "codes") => void;
   onPrint: (kind: "shelves" | "items" | "commands") => void;
+  /** Where the device syncs through the cloud: the lab's inventory is a sign-in away. */
+  cloudLoad?: CloudLoad;
 }) {
   const [guideOpen, setGuideOpen] = useState(() => readFlag(GUIDE_KEY) !== "hidden");
   const [coachDone, setCoachDone] = useState(() => readFlag(COACH_KEY) === "done");
@@ -263,13 +266,22 @@ export function ScanPanel({
               <div className="coach-mark p-3 sm:p-4 space-y-3" role="note" aria-labelledby="coach-title" data-testid="coach-mark">
                 <p id="coach-title" className="flex items-start gap-2 text-sm" style={{ color: "var(--text-primary)" }}>
                   <Sparkles size={16} aria-hidden="true" className="shrink-0 mt-0.5" style={{ color: "var(--accent)" }} />
-                  <span>
-                    <strong>Nothing recorded yet.</strong> Start with a shelf label (LOC-), then scan the items on
-                    that shelf. No labels on the shelves? Print them first.
-                  </span>
+                  {cloudLoad ? (
+                    <span>
+                      <strong>Nothing recorded yet.</strong> The lab's items and shelves are already in the cloud:
+                      load them first. Then scan a shelf label (LOC-) and the items on that shelf.
+                    </span>
+                  ) : (
+                    <span>
+                      <strong>Nothing recorded yet.</strong> Start with a shelf label (LOC-), then scan the items on
+                      that shelf. No labels on the shelves? Print them first.
+                    </span>
+                  )}
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  <Button size="touch" onClick={showGuide} leftIcon={<CircleHelp size={16} aria-hidden="true" />}>
+                  {cloudLoad && <LoadFromCloudButton {...cloudLoad} />}
+                  <Button size="touch" variant={cloudLoad ? "secondary" : "primary"} onClick={showGuide}
+                          leftIcon={<CircleHelp size={16} aria-hidden="true" />}>
                     Show me the codes
                   </Button>
                   <Button size="touch" variant="secondary" onClick={() => onPrint("shelves")}
