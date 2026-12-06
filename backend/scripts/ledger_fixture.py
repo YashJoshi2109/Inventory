@@ -147,8 +147,19 @@ def seed(conn: Connection, actor_username: str = "lab-manager") -> dict[str, int
             VALUES ('STOCK_IN', :i, NULL, 1, :a, 'manual', false, :t)
         """), {"i": clone, "a": sandbox_owner, "t": created})
 
+    # Balances the stock service would hold after these events, written to
+    # stock_levels at the end as production's are: kept in step with the events.
+    balances: dict[tuple[str, str], float] = {}
+    last_at: dict[tuple[str, str], datetime] = {}
+
     def ev(kind: str, sku: str, minutes: int, q: float, frm: str | None = None, to: str | None = None,
            source: str = "manual", reason: str | None = None) -> None:
+        at = T0 + timedelta(hours=1, minutes=minutes)
+        if kind != "CYCLE_COUNT":
+            for code, sign in ((frm, -1), (to, 1)):
+                if code:
+                    balances[(sku, code)] = balances.get((sku, code), 0) + sign * q
+                    last_at[(sku, code)] = at
         conn.execute(text("""
             INSERT INTO inventory_events (event_kind, item_id, from_location_id, to_location_id,
                                           quantity, actor_id, source, reason, requires_override,
@@ -172,6 +183,11 @@ def seed(conn: Connection, actor_username: str = "lab-manager") -> dict[str, int
     ev("IMPORT", "IT-RFID-ANT-001", 12, 1, to="C1", source="import")
     ev("ADJUSTMENT", "IT-RFID-ANT-001", 13, 1, to="C1", reason="found during audit")
     ev("CYCLE_COUNT", "IT-RFID-ANT-001", 14, 2, to="C1")
+    for (sku, code), q in sorted(balances.items()):
+        conn.execute(text("""
+            INSERT INTO stock_levels (item_id, location_id, quantity, last_event_at)
+            VALUES (:i, :l, :q, :t)
+        """), {"i": ids[sku], "l": ids[code], "q": q, "t": last_at[(sku, code)]})
     # Production holds stock rows no event ever wrote (a seed or an import):
     # 15 of its 27 real stock rows. This is one.
     conn.execute(text("""
