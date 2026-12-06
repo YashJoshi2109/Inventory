@@ -58,7 +58,9 @@ function AdminControl({ variant }: { variant: "bar" | "sheet" }) {
   });
 
   const mode: IngestMode = data?.mode ?? "off";
-  const disabled = isLoading || isError || save.isPending;
+  // Not disabled while saving: a disabled radio drops keyboard focus. choose()
+  // ignores input until the save settles, and aria-busy says so.
+  const disabled = isLoading || isError;
 
   function choose(next: IngestMode) {
     if (!data || next === mode || save.isPending) return;
@@ -87,6 +89,7 @@ function AdminControl({ variant }: { variant: "bar" | "sheet" }) {
       aria-labelledby={labelId}
       aria-describedby={descId}
       onKeyDown={onKey}
+      aria-busy={save.isPending}
       className={sheet ? "grid grid-cols-3 gap-1 p-1 rounded-2xl" : "inline-flex gap-0.5 p-0.5 rounded-xl"}
       style={{ background: "var(--bg-input, rgba(0,0,0,0.04))", border: "1px solid var(--border-subtle)" }}
     >
