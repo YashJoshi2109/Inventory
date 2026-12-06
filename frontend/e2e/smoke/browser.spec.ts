@@ -1,9 +1,14 @@
 import { test, expect } from "@playwright/test";
 
-const smokeUser = process.env.SMOKE_LOGIN_USERNAME || "sear_admin";
+// Both come from the environment. There is no default account: the one that
+// used to be the default is now a viewer, and a smoke run must name the
+// account it signs in as rather than silently test a different role.
+const smokeUser = process.env.SMOKE_LOGIN_USERNAME;
 const smokePass = process.env.SMOKE_LOGIN_PASSWORD;
-if (!smokePass) {
-  throw new Error("Set SMOKE_LOGIN_PASSWORD in the environment; the smoke password is never hardcoded.");
+if (!smokeUser || !smokePass) {
+  throw new Error(
+    "Set SMOKE_LOGIN_USERNAME and SMOKE_LOGIN_PASSWORD in the environment; smoke credentials are never hardcoded.",
+  );
 }
 
 test.describe("Production UI (requires: npx playwright install chromium)", () => {
