@@ -34,6 +34,19 @@ four. It is the shape `backend/migrations/versions/014_item_ledger_id.py` and
 the baseline's `format_item_id` mint, so two laptops working offline never
 mint the same id. Rows written before this change keep their `ITM-NNNN` ids.
 
+### Identifiers are reserved for the life of the ledger
+
+A serial or EPC names one item for good. Every scan ever made under it
+resolves to that item, including after a relabel moves the item to a new code
+and after the item is retired, so the code is never given to another item: a
+new item, an edit or a relabel that would take it is refused with the holder's
+name. Restoring a retired item is refused while another live item carries one
+of its codes. Legacy rows, or two laptops registering one tag offline, can
+still leave a code on two live items; such a code resolves to neither and is
+listed under Health as an `identifier-clash` until one item is relabelled. A
+revision checks only the identifiers it changes. GTINs are product codes, not
+unit codes, and are shared freely.
+
 ## Event log (`log_<device>.csv`)
 
 | Flow | `event_type` | `value` | `location_context` | `command_context` | Other columns |
@@ -44,7 +57,7 @@ mint the same id. Rows written before this change keep their `ITM-NNNN` ids.
 | Cycle count start | `command` | `CMD-CYCLE-COUNT` | the counted place | `cycle-count` | `user` (unchanged) |
 | Cycle count scan | `gtin` / `epc` | the scanned code | the counted place | `count` | `user` (unchanged) |
 | Missing verdict | `command` | item_id | the counted place | `missing` | `user`; `notes = not scanned in the cycle count started <utc>` |
-| Cycle count end | `command` | `CMD-DONE` | the counted place | `done` | `user`; `notes = <n> counted; <m> missing` |
+| Cycle count end | `command` | `CMD-DONE` | the counted place | `done` | `user`; `notes = <n> counted; <m> missing`. At the keyboard it is written when the person accepts the summary; from a handheld its CMD-DONE writes it straight away, with the missing rows, in one transaction. A count with no scan for 30 minutes ends with neither. |
 | Handheld scan (bridge `/api/scan`) | `epc` / `gtin` | the code | from the place armed on that handheld (each reader id is its own station, apart from the keyboard's) | `place`, `checkout`, ... as any scan | `user`, `reader_id`, `antenna_id`, `avg_rssi_dbm` (1 dp), `read_count`, `window_start_utc`, `window_end_utc`; `notes = tid=<TID>` when given |
 | RFID appeared / moved / lost (live reader) | `observation` | EPC | zone code (`LOC-...`); `antenna-<n>` for an unmapped antenna; blank when lost | | `user` blank, `reader_id`, `antenna_id`, `avg_rssi_dbm` (blank when lost), `read_count`, `window_start_utc`, `window_end_utc`, `confidence` (0..1, 2 dp), `notes = appeared` / `moved` / `lost` |
 | RFID import, ItemTest | `observation` | EPC | zone from the antenna map, or the zone the operator chose | | as above, `user` = the operator, `reader_id` = the handheld (default `impinj-itemtest`), window stamps from the file |
@@ -66,6 +79,13 @@ nothing.
   (manual section 2.4).
 - Item photos taken on a phone: that phone's IndexedDB only.
 - The live reader's window state, and the desktop's outbox
-  (`data/rfid_outbox.jsonl`) of rows the page has not yet written. The page
-  records the last outbox id it wrote in the same IndexedDB transaction as
-  the rows, so a redelivered entry is skipped rather than written twice.
+  (`data/rfid_outbox.jsonl`) of rows the page has not yet written. The file
+  starts with a random outbox id; the page records, per outbox id, the last
+  entry it wrote, in the same IndexedDB transaction as the rows, so a
+  redelivered entry is skipped rather than written twice, and a lost outbox
+  file starts a new record instead of colliding with the old one. A read or
+  scan refused for what it is (a bad field) is dropped; a store failure leaves
+  it in the outbox to be written on the next attempt.
+- Rows dated more than five minutes after the present: an import leaves such
+  reads out by line, and status sets such rows aside (Health lists them), so
+  a device with a fast clock cannot pin an item until that date.
