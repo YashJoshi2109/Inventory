@@ -13,7 +13,8 @@ All token lifetimes and the signing secret come from ``app.core.config.settings`
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWTError as JWTError
 from passlib.context import CryptContext
 from passlib.exc import UnknownHashError
 
