@@ -20,6 +20,8 @@ import { clsx } from "clsx";
 import type { ItemSummary } from "@/types";
 import { useHaptic } from "@/hooks/useHaptic";
 import { useAuthStore } from "@/store/auth";
+import type { Whereabouts } from "@/api/ledger";
+import { LedgerWhereabouts, useWhereabouts, whereaboutsText } from "@/components/ledger/LedgerWhereabouts";
 
 const STATUS_FILTERS = [
   { label: "All", value: "" },
@@ -71,6 +73,7 @@ export function Inventory() {
     staleTime: 30_000,
     placeholderData: (prev) => prev,
   });
+  const whereabouts = useWhereabouts(data?.items.map((i) => i.id) ?? []);
 
   const { data: categories } = useQuery({
     queryKey: ["categories"],
@@ -326,7 +329,7 @@ export function Inventory() {
                 <table className="w-full text-sm">
                   <thead>
                     <tr style={{ borderBottom: "2px solid var(--border-card)" }}>
-                      {["SKU", "Name", "Category", "On Hand", "Reorder Level", "Unit Cost", "Status", ""].map((h) => (
+                      {["SKU", "Name", "Category", "On Hand", "In the ledger", "Reorder Level", "Unit Cost", "Status", ""].map((h) => (
                         <th key={h} className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide" style={{ color: "var(--text-secondary)" }}>
                           {h}
                         </th>
@@ -335,7 +338,7 @@ export function Inventory() {
                   </thead>
                   <tbody>
                     {data.items.map((item) => (
-                      <ItemRow key={item.id} item={item} />
+                      <ItemRow key={item.id} item={item} ledger={whereabouts[String(item.id)]} />
                     ))}
                   </tbody>
                 </table>
@@ -346,7 +349,7 @@ export function Inventory() {
           {/* Mobile cards */}
           <div className="lg:hidden space-y-2">
             {data.items.map((item) => (
-              <ItemCard key={item.id} item={item} />
+              <ItemCard key={item.id} item={item} ledger={whereabouts[String(item.id)]} />
             ))}
           </div>
 
@@ -601,7 +604,7 @@ export function Inventory() {
   );
 }
 
-function ItemRow({ item }: { item: ItemSummary }) {
+function ItemRow({ item, ledger }: { item: ItemSummary; ledger: Whereabouts | undefined }) {
   return (
     <tr
       className="transition-colors group"
@@ -628,6 +631,7 @@ function ItemRow({ item }: { item: ItemSummary }) {
           {item.total_quantity} {item.unit}
         </span>
       </td>
+      <td className="px-4 py-3"><LedgerWhereabouts w={ledger} /></td>
       <td className="px-4 py-3" style={{ color: "var(--text-secondary)" }}>{item.reorder_level} {item.unit}</td>
       <td className="px-4 py-3" style={{ color: "var(--text-primary)" }}>${Number(item.unit_cost).toFixed(2)}</td>
       <td className="px-4 py-3"><StatusBadge status={item.status} /></td>
@@ -645,7 +649,7 @@ function ItemRow({ item }: { item: ItemSummary }) {
   );
 }
 
-function ItemCard({ item }: { item: ItemSummary }) {
+function ItemCard({ item, ledger }: { item: ItemSummary; ledger: Whereabouts | undefined }) {
   const qtyColor =
     item.status === "OUT"
       ? "#ef4444"
@@ -698,6 +702,11 @@ function ItemCard({ item }: { item: ItemSummary }) {
             </span>
           )}
         </div>
+        {ledger && (
+          <p className="text-xs mt-1.5" style={{ color: "var(--text-secondary)" }}>
+            In the ledger: {whereaboutsText(ledger)}
+          </p>
+        )}
 
         {/* Row 3: stats */}
         <div
