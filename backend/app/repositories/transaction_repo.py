@@ -118,6 +118,26 @@ class InventoryEventRepository(BaseRepository[InventoryEvent]):
         result = await self.session.execute(q)
         return result.scalar_one()
 
+    async def get_transactions_count_between(
+        self, start: datetime, end: datetime, actor_id: int | None = None
+    ) -> int:
+        """Events with start <= occurred_at < end."""
+        q = select(func.count()).select_from(InventoryEvent).where(
+            InventoryEvent.occurred_at >= start, InventoryEvent.occurred_at < end
+        )
+        if actor_id is not None:
+            q = q.where(InventoryEvent.actor_id == actor_id)
+        result = await self.session.execute(q)
+        return result.scalar_one()
+
+    async def get_first_event_at(self, actor_id: int | None = None) -> datetime | None:
+        """When the earliest recorded event happened (None if there are none)."""
+        q = select(func.min(InventoryEvent.occurred_at))
+        if actor_id is not None:
+            q = q.where(InventoryEvent.actor_id == actor_id)
+        result = await self.session.execute(q)
+        return result.scalar_one()
+
     async def get_top_consumed(self, days: int = 30, limit: int = 10, actor_id: int | None = None) -> list[dict]:
         cutoff = datetime.now(timezone.utc) - timedelta(days=days)
         q = (
@@ -247,6 +267,34 @@ class AlertRepository(BaseRepository[Alert]):
             q = q.join(Item, Alert.item_id == Item.id).where(f)
         result = await self.session.execute(q)
         return result.scalar_one()
+
+    async def count_active_at(self, at: datetime, owner_id: int | None = None) -> int | None:
+        """How many alerts were open at ``at``, from created_at and resolved_at.
+
+        An alert was open at ``at`` if it had been created by then and was not
+        yet resolved. Returns None when that cannot be known: an alert created
+        by then that is marked resolved but has no resolved_at.
+        """
+        f = owner_filter(Item.owner_id, owner_id)
+
+        def scoped(q):
+            if f is not None:
+                q = q.join(Item, Alert.item_id == Item.id).where(f)
+            return q
+
+        unknown = scoped(select(func.count()).select_from(Alert).where(
+            Alert.created_at <= at,
+            Alert.is_resolved == True,  # noqa: E712
+            Alert.resolved_at.is_(None),
+        ))
+        if (await self.session.execute(unknown)).scalar_one():
+            return None
+
+        open_then = scoped(select(func.count()).select_from(Alert).where(
+            Alert.created_at <= at,
+            (Alert.is_resolved == False) | (Alert.resolved_at > at),  # noqa: E712
+        ))
+        return (await self.session.execute(open_then)).scalar_one()
 
     async def get_for_item(self, item_id: int) -> list[Alert]:
         result = await self.session.execute(

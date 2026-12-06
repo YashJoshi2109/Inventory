@@ -35,7 +35,7 @@ import {
 } from "recharts";
 // Note: AreaChart/Area/CartesianGrid kept for activity chart used elsewhere
 import { clsx } from "clsx";
-import type { InventoryEvent } from "@/types";
+import type { InventoryEvent, KpiTrend } from "@/types";
 import { animationVariants } from "@/utils/animations";
 import { energyApi } from "@/api/energy";
 import type { InfluxLiveData } from "@/api/energy";
@@ -53,6 +53,11 @@ const EVENT_ICONS = {
 };
 
 // ── KPI configs (matching design spec) ───────────────────────────────────────
+// No trend numbers live here. A KPI shows a trend only when /dashboard/stats
+// returns one, computed from recorded data with an explicit comparison window
+// (see _kpi_trends in backend/app/api/v1/dashboard.py); otherwise none.
+type TrendPolarity = "up-good" | "up-bad" | "neutral";
+
 interface KpiConfig {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   key: string;
@@ -62,7 +67,8 @@ interface KpiConfig {
   cssVar: string;
   rgbVar: string;
   bgClass: string;
-  trend: number;
+  /** Which direction of change is good news, for the trend badge colour. */
+  polarity: TrendPolarity;
   subtitle?: string;
   subKey?: string;
   subLabel?: string;
@@ -71,53 +77,53 @@ interface KpiConfig {
 const KPI_CONFIGS: KpiConfig[] = [
   {
     key: "total_skus",
+    polarity: "neutral",
     title: "Total SKUs",
     icon: Package,
     cssVar: "--accent",
     rgbVar: "--accent-rgb",
     bgClass: "stat-card-blue",
-    trend: +4.2,
     subtitle: "unique items tracked",
   },
   {
     key: "items_low_stock",
+    polarity: "up-bad",
     title: "Low Stock",
     icon: TrendingDown,
     cssVar: "--accent-2",
     rgbVar: "--accent-2-rgb",
     bgClass: "stat-card-orange",
-    trend: -2.1,
     subKey: "items_out_of_stock",
     subLabel: "out of stock",
   },
   {
     key: "active_alerts",
+    polarity: "up-bad",
     title: "Active Alerts",
     icon: AlertTriangle,
     cssVar: "--accent-danger",
     rgbVar: "--accent-danger-rgb",
     bgClass: "stat-card-red",
-    trend: +1.0,
     subtitle: "need attention",
   },
   {
     key: "transactions_today",
+    polarity: "neutral",
     title: "Today's Moves",
     icon: Zap,
     cssVar: "--accent-success",
     rgbVar: "--accent-success-rgb",
     bgClass: "stat-card-green",
-    trend: +12.5,
     subtitle: "transactions logged",
   },
   {
     key: "total_inventory_value",
+    polarity: "neutral",
     title: "Total Value",
     icon: DollarSign,
     cssVar: "--accent-violet",
     rgbVar: "--accent-violet-rgb",
     bgClass: "stat-card-violet",
-    trend: +2.8,
     subtitle: "inventory valuation",
   },
 ];
@@ -177,21 +183,38 @@ function AnimatedNumber({ target, prefix = "", suffix = "" }: {
 }
 
 // ── Trend badge ───────────────────────────────────────────────────────────────
-function TrendBadge({ value }: { value: number }) {
-  const positive = value >= 0;
+// Percent change when the earlier value is non-zero; the absolute change
+// otherwise (a percent of zero is undefined). The comparison window is always
+// spelled out next to it.
+function TrendBadge({ trend, polarity }: { trend: KpiTrend; polarity: TrendPolarity }) {
+  const delta = trend.current - trend.previous;
+  const up = delta > 0;
+  const text =
+    delta === 0
+      ? "no change"
+      : trend.previous > 0
+        ? `${up ? "+" : ""}${((delta / trend.previous) * 100).toFixed(1)}%`
+        : `${up ? "+" : ""}${delta}`;
+  const tone =
+    delta === 0 || polarity === "neutral"
+      ? "muted"
+      : (up && polarity === "up-good") || (!up && polarity === "up-bad")
+        ? "good"
+        : "bad";
+  const colors = {
+    good: { bg: "rgba(var(--accent-success-rgb), 0.12)", fg: "var(--accent-success)" },
+    bad: { bg: "rgba(var(--accent-danger-rgb), 0.12)", fg: "var(--accent-danger)" },
+    muted: { bg: "rgba(148,163,184,0.12)", fg: "var(--text-muted)" },
+  }[tone];
   return (
     <span
       className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold"
-      style={{
-        background: positive
-          ? "rgba(var(--accent-success-rgb), 0.12)"
-          : "rgba(var(--accent-danger-rgb), 0.12)",
-        color: positive ? "var(--accent-success)" : "var(--accent-danger)",
-      }}
+      style={{ background: colors.bg, color: colors.fg }}
+      title={`${trend.current} now, ${trend.previous} ${trend.label.replace(/^vs /, "")}`}
     >
-      {positive ? <TrendingUp size={9} /> : <TrendingDown size={9} />}
-      {positive ? "+" : ""}
-      {value.toFixed(1)}%
+      {delta > 0 && <TrendingUp size={9} />}
+      {delta < 0 && <TrendingDown size={9} />}
+      {text}
     </span>
   );
 }
@@ -206,6 +229,7 @@ function KpiCard({
   rgbVar,
   bgClass,
   trend,
+  polarity,
   isValue = false,
 }: {
   title: string;
@@ -216,7 +240,8 @@ function KpiCard({
   cssVar: string;
   rgbVar: string;
   bgClass: string;
-  trend: number;
+  trend?: KpiTrend;
+  polarity: TrendPolarity;
   isValue?: boolean;
 }) {
   return (
@@ -246,7 +271,7 @@ function KpiCard({
         >
           <Icon size={18} style={{ color: `var(${cssVar})` }} />
         </div>
-        <TrendBadge value={trend} />
+        {trend && <TrendBadge trend={trend} polarity={polarity} />}
       </div>
 
       {/* big number */}
@@ -281,6 +306,14 @@ function KpiCard({
           style={{ color: "var(--text-muted)", fontFamily: "'Outfit', sans-serif" }}
         >
           {subtitle}
+        </p>
+      )}
+      {trend && (
+        <p
+          className="text-[10px] mt-0.5"
+          style={{ color: "var(--text-muted)", fontFamily: "'Outfit', sans-serif" }}
+        >
+          {trend.label}
         </p>
       )}
     </motion.div>
@@ -764,11 +797,10 @@ function AnimatedWatt({ value }: { value: number }) {
   return <>{display.toLocaleString()}</>;
 }
 
-// ── Solar Forecast Timeline (iOS Grid Forecast style) ────────────────────────
+// ── Solar hours timeline (clock schedule, not a forecast) ──────────────────────
 function SolarForecastTimeline({ solarW }: { solarW: number | null }) {
   const [now] = useState(() => new Date());
   const h = now.getHours();
-  const m = now.getMinutes();
 
   // 6 slots starting from current hour
   const slots = Array.from({ length: 6 }, (_, i) => {
@@ -778,19 +810,19 @@ function SolarForecastTimeline({ solarW }: { solarW: number | null }) {
     return { hour, isPeak, isSolar, isNow: i === 0 };
   });
 
-  const solarActive = (solarW != null && solarW > 80) || (h >= 8 && h < 18);
-  const subtitle = solarActive
-    ? `Cleaner until ${Math.min(h + Math.ceil((18 - h - m / 60)), 18)}:00`
-    : h < 8
-    ? `Solar starts at 8:00 AM`
-    : `Solar resumes tomorrow 8:00 AM`;
+  // The slots are a fixed clock schedule (08:00-18:00 solar, 10:00-16:00
+  // peak), not a forecast: nothing here reads weather or grid data. Say so.
+  const subtitle =
+    solarW != null
+      ? `Solar now ${Math.round(solarW)} W · typical hours, not a forecast`
+      : "Typical solar hours, not a forecast";
 
   return (
     <div className="mb-3">
       <div className="flex items-center justify-between mb-2">
         <div>
           <p className="text-[11px] font-bold" style={{ color: "var(--text-primary)", fontFamily: "'Syne', sans-serif" }}>
-            Grid Forecast · SEAR Lab
+            Solar hours · SEAR Lab
           </p>
           <p className="text-[9px]" style={{ color: "var(--text-muted)", fontFamily: "'Outfit', sans-serif" }}>
             {subtitle}
@@ -899,8 +931,9 @@ function EcoEnergyWidget() {
   const isSurplus = mergedNetW == null ? null : mergedNetW >= 0;
   const netW  = mergedNetW == null ? null : Math.abs(mergedNetW);
   const solarW = mergedSolarW;
-  const totalW = roundOrNull(latest.total_consumption_w)
-    ?? (mergedAcW != null && mergedHwhW != null ? mergedAcW + mergedHwhW + 500 : null);
+  // Measured total only. (This used to fall back to AC + water heater + an
+  // assumed 500 W, which displayed an invented figure as the lab's load.)
+  const totalW = roundOrNull(latest.total_consumption_w);
   const acW   = mergedAcW;
   const hwhW  = mergedHwhW;
   const acOn  = influx ? (mergedAcW ?? 0) > 50 : (latest.ac_power_mode ?? "").toUpperCase() !== "POWER_OFF";
@@ -1226,7 +1259,7 @@ export function Dashboard() {
         initial="hidden"
         animate="visible"
       >
-        {KPI_CONFIGS.map(({ key, title, icon, cssVar, rgbVar, bgClass, trend, subtitle, subKey, subLabel }) => {
+        {KPI_CONFIGS.map(({ key, title, icon, cssVar, rgbVar, bgClass, polarity, subtitle, subKey, subLabel }) => {
           const rawVal = (stats as unknown as Record<string, number>)[key] ?? 0;
           const subValue = subKey
             ? (stats as unknown as Record<string, number>)[subKey]
@@ -1246,7 +1279,8 @@ export function Dashboard() {
               cssVar={cssVar}
               rgbVar={rgbVar}
               bgClass={bgClass}
-              trend={trend}
+              trend={stats.trends?.find((t) => t.key === key)}
+              polarity={polarity}
               isValue={key === "total_inventory_value"}
             />
           );

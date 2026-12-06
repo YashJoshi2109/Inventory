@@ -80,17 +80,8 @@ def test_deleting_a_location_through_the_orm_keeps_its_events(session):
     from app.models.transaction import InventoryEvent
 
     # Location.barcodes cascades on delete, so the ORM selects every column the
-    # model declares. location_barcodes.qr_image is in the model and in the
-    # production database but no migration creates it, so a database replayed
-    # from empty cannot delete a location through the ORM at all - a separate,
-    # older drift this test cannot get past.
-    has_qr_image = session.execute(sa.text(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
-        "WHERE table_name = 'location_barcodes' AND column_name = 'qr_image')")).scalar_one()
-    if not has_qr_image:
-        pytest.skip("location_barcodes.qr_image is missing (model/migration drift); "
-                    "run against a copy of production to exercise this path")
-
+    # model declares, location_barcodes.qr_image included (created by
+    # migration 016 on a database replayed from empty).
     area = Area(code=f"A{uuid.uuid4().hex[:6]}", name="orm delete area")
     session.add(area)
     session.flush()

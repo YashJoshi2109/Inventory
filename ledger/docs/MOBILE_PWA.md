@@ -121,6 +121,10 @@ minute.
   only. Rotating or revoking it stops the old one at once.
 - Nothing shared is built into the client bundle. A phone holds its own device token (in
   `localStorage`, keyed by device id) and nothing else.
+- Disconnect on a phone revokes its token with the token itself
+  (`DELETE /ledger/devices/{id}`), as the desktop does, then forgets it. The token is
+  forgotten even when the revoke does not reach the cloud, and the Sync tab says which
+  happened; when it did not, an admin can revoke the device id in the cloud.
 
 ## The client: `CloudSync`
 

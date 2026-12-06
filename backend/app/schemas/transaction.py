@@ -118,6 +118,21 @@ class AlertRead(OrmBase):
     created_at: datetime
 
 
+class KpiTrend(OrmBase):
+    """A KPI's current value next to the same measure over an earlier window.
+
+    Only emitted when the stored data can answer the comparison; a KPI with no
+    honest comparison has no entry, and the dashboard shows no trend for it.
+    """
+    key: str                 # the DashboardStats field this trend belongs to
+    current: int
+    previous: int
+    window: str              # machine id, e.g. "same_time_yesterday"
+    label: str               # what the comparison is, for the UI
+    previous_start: datetime
+    previous_end: datetime
+
+
 class DashboardStats(OrmBase):
     total_items: int
     total_skus: int
@@ -130,6 +145,7 @@ class DashboardStats(OrmBase):
     category_breakdown: list[dict]
     recent_activity: list[InventoryEventRead]
     top_consumed: list[dict]
+    trends: list[KpiTrend] = []
 
 
 class EmailServiceStatusRead(OrmBase):

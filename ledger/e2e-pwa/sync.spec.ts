@@ -112,3 +112,36 @@ test("a phone that reconnects syncs by itself, without a tap", async ({ browser 
   await ctxA.close();
   await ctxB.close();
 });
+
+test("Disconnect revokes the phone's token in the cloud, and the old token is refused", async ({ browser }) => {
+  const ctx = await phoneContext(browser);
+  const p = await openApp(ctx);
+  await signIn(p, "erin");
+  await connectCloud(p, "Erin's phone");
+
+  // The device token, as this phone keeps it (localStorage, raid_ledger_cloud:<device id>).
+  const { deviceId, token } = await p.evaluate(() => {
+    const key = Object.keys(localStorage).find((k) => k.startsWith("raid_ledger_cloud:"))!;
+    return { deviceId: key.slice("raid_ledger_cloud:".length), token: JSON.parse(localStorage.getItem(key)!).token as string };
+  });
+  expect(token).toBeTruthy();
+  const auth = { Authorization: `Bearer ${token}` };
+  expect((await p.request.get("/api/v1/ledger/rows?since=0", { headers: auth })).status()).toBe(200);
+
+  const card = p.getByTestId("cloud-sync");
+  const revoke = p.waitForResponse((r) =>
+    r.request().method() === "DELETE" && r.url().endsWith(`/api/v1/ledger/devices/${deviceId}`));
+  await card.getByRole("button", { name: "Disconnect" }).click();
+  expect((await revoke).status()).toBe(204);
+
+  await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
+  await expect(card.getByTestId("cloud-notice")).toHaveText(
+    "Cloud sync is off. The cloud revoked this phone's token; the rows it already sent stay there.");
+  expect(await p.evaluate((id) => JSON.parse(localStorage.getItem(`raid_ledger_cloud:${id}`)!).token, deviceId)).toBe("");
+
+  // The relay refuses the old token from now on.
+  expect((await p.request.get("/api/v1/ledger/rows?since=0", { headers: auth })).status()).toBe(401);
+  await shot(p, "pwa-disconnect-revoked");
+
+  await ctx.close();
+});

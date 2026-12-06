@@ -8,8 +8,8 @@ and 014_item_ledger_id. migrations/env.py rewrites the recorded revision to
 exactly production's shape, with rows in it, and run the real
 `alembic upgrade head` over it:
 
-  * it reaches 015_ledger_relay, with every row kept and the envelope and
-    item ids backfilled
+  * it reaches head (016_barcode_qr_image), with every row kept, stored
+    barcode QR images untouched, and the envelope and item ids backfilled
   * running it a second time changes nothing
   * a relay table that does not match stops the upgrade, and the rollback
     leaves the database recorded at 013_ledger_relay, untouched
@@ -75,7 +75,11 @@ def scratch_engine():
 
 
 def _production_shape(engine) -> None:
-    """012, plus the relay tables as 013_ledger_relay made them, plus rows."""
+    """012, plus the relay tables as 013_ledger_relay made them, plus rows.
+
+    Production also has the barcode qr_image columns, which no migration
+    before 016 created, and stored images in them.
+    """
     with engine.connect() as conn:
         _alembic(conn, "012_backfill_item_barcodes")
     relay = _relay_module()
@@ -83,11 +87,16 @@ def _production_shape(engine) -> None:
         with Operations.context(MigrationContext.configure(conn)):
             relay._create_tables()
         conn.execute(sa.text("UPDATE alembic_version SET version_num = '013_ledger_relay'"))
+        conn.execute(sa.text("ALTER TABLE item_barcodes ADD COLUMN qr_image bytea"))
+        conn.execute(sa.text("ALTER TABLE location_barcodes ADD COLUMN qr_image bytea"))
         for n in range(1, 4):
             conn.execute(sa.text(
                 "INSERT INTO items (sku, name, unit) VALUES (:s, :n, 'pcs')"),
                 {"s": f"BRIDGE-{n}", "n": f"bridge item {n}"})
         item_id = conn.execute(sa.text("SELECT min(id) FROM items")).scalar_one()
+        conn.execute(sa.text(
+            "INSERT INTO item_barcodes (item_id, barcode_type, barcode_value, qr_image, is_primary, label_printed) "
+            "VALUES (:i, 'qr', 'BRIDGE-QR-1', :img, true, false)"), {"i": item_id, "img": b"\x89PNG-stored"})
         for _ in range(5):
             conn.execute(sa.text(
                 "INSERT INTO inventory_events (event_kind, item_id, quantity) "
@@ -112,6 +121,8 @@ def _snapshot(engine) -> dict:
             "rows": c.execute(sa.text(
                 "SELECT id, event_id, device_id, kind, row_json, received_at "
                 "FROM ledger_rows ORDER BY id")).all(),
+            "qr_images": c.execute(sa.text(
+                "SELECT id, barcode_value, qr_image FROM item_barcodes ORDER BY id")).all(),
         }
 
 
@@ -124,8 +135,8 @@ def test_production_shape_upgrades_to_head_keeping_every_row(scratch_engine):
         _alembic(conn, "head")
 
     after = _snapshot(scratch_engine)
-    assert after["version"] == ["015_ledger_relay"]
-    for key in ("items", "events", "devices", "rows"):
+    assert after["version"] == ["016_barcode_qr_image"]
+    for key in ("items", "events", "devices", "rows", "qr_images"):
         assert after[key] == before[key], key
 
     with scratch_engine.connect() as c:
@@ -180,4 +191,23 @@ def test_an_empty_database_replays_to_head_and_back_to_012(scratch_engine):
         _alembic(conn, "head")
     with scratch_engine.connect() as c:
         assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() \
-            == "015_ledger_relay"
+            == "016_barcode_qr_image"
+
+
+def test_an_empty_database_has_every_column_the_models_declare(scratch_engine):
+    # 016 closes the drift between app.models and the chain (the barcode
+    # qr_image columns); a replay from empty must match the models.
+    import app.models  # noqa: F401
+    from app.core.database import Base
+
+    with scratch_engine.connect() as conn:
+        _alembic(conn, "head")
+    insp = sa.inspect(scratch_engine)
+    missing = [
+        f"{t.name}.{col.name}"
+        for t in Base.metadata.sorted_tables
+        if insp.has_table(t.name)
+        for col in t.columns
+        if col.name not in {c["name"] for c in insp.get_columns(t.name)}
+    ]
+    assert missing == []
