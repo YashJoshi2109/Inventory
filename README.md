@@ -303,6 +303,10 @@ sequenceDiagram
   API-->>Ph: Rows including the cloud device's
 ```
 
+This is live. Production's backfill ran on 2026-12-06 and published 59 rows: 18 item rows,
+26 events and 15 opening balances, with 0 failed and 0 sandbox rows. A second run published
+nothing. A fresh phone on the live `/ledger/` loaded 18 items tracked, 17 of them on a shelf.
+
 Mapping, the opening balances, and the rollout steps: [`docs/LEDGER_CLOUD_BRIDGE.md`](docs/LEDGER_CLOUD_BRIDGE.md).
 
 ### 3.5 Security model
@@ -718,7 +722,13 @@ over `desktop/latest.json` with `--cache-control="no-cache, max-age=0"`.
 
 ### Relay and backfill
 
-The cloud device publishes only after an admin's first backfill. Run as a cloud admin:
+The cloud device publishes only after an admin's first backfill. **Production's backfill ran on
+2026-12-06:** 59 rows published (18 item rows, 26 events, 15 opening balances), 0 failed,
+0 sandbox rows. A second run published 0, and the relay holds 59 `ledger_rows` from the cloud
+device. A fresh phone on the live `/ledger/` showed 18 items tracked, 17 on a shelf. From then
+on, each cloud write is delivered before the next relay pull.
+
+To run it again (it is idempotent), as a cloud admin:
 `POST /api/v1/ledger/cloud/backfill`, or from a shell with the production settings
 `cd backend && PYTHONPATH=. python scripts/ledger_backfill.py backfill`. Check with
 `GET /api/v1/ledger/cloud/status` or `scripts/ledger_backfill.py status`: `pending` and `stuck`
@@ -768,8 +778,9 @@ and evidence: [`ledger/ACCEPTANCE.md`](ledger/ACCEPTANCE.md).
 ### Known limitations
 
 - **Shelf mapping needs a ruling.** The cloud's shelves (`A1` …) and the printed ledger places
-  (`LOC-ZONE-*`, `LOC-BACK-A1` … `G6`) were labelled separately. `ledger_location_map` is empty,
-  so cloud shelves publish as `LOC-<code>` until the lab decides.
+  (`LOC-ZONE-*`, `LOC-BACK-A1` … `G6`) were labelled separately. Without a ruling in
+  `ledger_location_map`, a cloud shelf publishes as `LOC-<code>`. A ruling applies only to rows
+  published after it. Rows already in the relay change only through correction rows.
 - **Placeholder labels.** The real cloud items carry 22-hex `E280…` values, not GTINs and not
   valid EPCs. They work as serial numbers; the lab should relabel.
 - **SGTIN-96 encoder bug in the cloud.** It packs a 30-bit company prefix under partition 5, so a
@@ -803,7 +814,7 @@ and evidence: [`ledger/ACCEPTANCE.md`](ledger/ACCEPTANCE.md).
 
 ### Roadmap
 
-1. Lab rulings on the shelf mapping, then the production backfill check on a phone.
+1. Lab rulings on the shelf mapping (`ledger_location_map`).
 2. A witnessed hardware session: USB scanner, R700, MC3300R export, a Python-less Windows
    laptop, two laptops on OneDrive, a physical phone.
 3. Cycle-count missing marking and the relabel flow, with golden fixtures shared with the
@@ -840,11 +851,12 @@ PR checklist:
 
 ### Licence
 
-Not licensed yet. All rights are reserved by the SEAR Lab until a licence is decided. Dr. Jones
-has withdrawn the earlier MIT grant. The `LICENSE` files at the repository root and in
-`ledger/` still contain MIT text and will be replaced once the decision is made; until then,
-do not rely on them. The vendored fonts in `packages/ui/fonts/` keep their own SIL Open Font
-Licence.
+- **This repository** (`YashJoshi2109/Inventory`): MIT. The root [`LICENSE`](LICENSE) and
+  [`ledger/LICENSE`](ledger/LICENSE) are the MIT licence, copyright Erick C. Jones Jr.
+- **The lab's copy** (`sear-labs/lab-inventory-system`): not licensed yet. Dr. Jones withdrew
+  the MIT licence there pending a decision on commercial use.
+
+The vendored fonts in `packages/ui/fonts/` keep their own SIL Open Font Licence.
 
 ### Ownership
 
