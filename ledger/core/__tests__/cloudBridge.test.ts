@@ -56,8 +56,8 @@ describe("the cloud's rows, pulled by a phone", () => {
     const p = pulled();
     expect(p.malformed).toEqual([]);
     expect(p.skipped).toEqual([]);
-    expect(p.items).toHaveLength(8);
-    expect(p.events).toHaveLength(15);
+    expect(p.items).toHaveLength(9);
+    expect(p.events).toHaveLength(16);
     expect(new Set(p.events.map((e) => e.device_id))).toEqual(new Set([CLOUD]));
   });
 
@@ -92,6 +92,8 @@ describe("the cloud's rows, pulled by a phone", () => {
     expect(where("RFID patch antenna")).toEqual(["on-shelf-LOC-C1", "medium"]);
     // None left: no claim was published, so the last place stands with its uncertainty widened.
     expect(where("Field black box")).toEqual(["on-shelf-LOC-G3", "low"]);
+    // Stock the cloud holds with no event behind it arrives as an opening balance.
+    expect(where("Oscilloscope probe kit")).toEqual(["on-shelf-LOC-D2", "medium"]);
     // Never stocked in the cloud: never seen.
     expect(by["Spare hard disk drive"].status_label).toBe("never seen");
     expect(status.conflicts).toEqual([]);

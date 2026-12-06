@@ -80,9 +80,9 @@ describe("a fresh phone and the cloud's inventory", () => {
     await service.connectCloud("maria", "pw", "Maria's phone");
     const report = await service.syncCloud();
     expect(report.ok).toBe(true);
-    expect(report.imported).toEqual({ items: 8, events: 15 });
+    expect(report.imported).toEqual({ items: 9, events: 16 });
     const rows = (await service.getStatus()).rows;
-    expect(rows).toHaveLength(8);
+    expect(rows).toHaveLength(9);
     expect(rows.find((r) => r.description === "Walkie talkie")?.status_label)
       .toBe("on Shelf F1 (Woolf Hall SEAR Lab)");
   });

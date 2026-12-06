@@ -15,7 +15,7 @@ import {
  * and the cloud app's backfill publishes it to the relay. Then:
  *
  *   a new phone opens with nothing, and its empty Status offers to load the
- *   lab's inventory from the cloud; it signs in and sees all 8 real items on
+ *   lab's inventory from the cloud; it signs in and sees all 9 real items on
  *   the shelves the cloud put them on; it scans the cloud's printed LOC:A1
  *   label and an item, syncs, and the cloud's read-only ledger activity
  *   shows that scan against the cloud item.
@@ -77,13 +77,14 @@ test("a fresh phone loads the lab's inventory from the cloud, and its scan shows
 
   // Every real item, where the cloud put it; none of the sandbox copies.
   const rows = await statusRows(page);
-  expect(rows).toHaveLength(8);
+  expect(rows).toHaveLength(9);
   const row = (name: string) => rows.find((r) => r.includes(name)) ?? "";
   expect(row("Hard disk drive")).toContain("on Shelf A1 (Woolf Hall SEAR Lab)");
   expect(row("Infrared body thermometer")).toContain("on Shelf C1 (Woolf Hall SEAR Lab)");
   expect(row("Walkie talkie")).toContain("on Shelf F1 (Woolf Hall SEAR Lab)");
   expect(row("Brown shipping box")).toContain("on Shelf B1 (Woolf Hall SEAR Lab)");
   expect(row("Spare hard disk drive")).toContain("never seen");
+  expect(row("Oscilloscope probe kit")).toContain("on Shelf D2 (Woolf Hall SEAR Lab)");     // an opening balance
   await shot(page, "pwa-cloud-inventory-status");
   await tab(page, "items");
   await expect(page.getByText("ITM-", { exact: false }).first()).toBeVisible();

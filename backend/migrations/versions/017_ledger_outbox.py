@@ -54,15 +54,16 @@ def upgrade() -> None:
         sa.Column("last_error", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("id", name="pk_ledger_outbox"),
         sa.UniqueConstraint("event_id", name="uq_ledger_outbox_event_id"),
-        sa.CheckConstraint("source IN ('item', 'event')", name="source"),
-        sa.CheckConstraint("op IN ('add', 'revise', 'retire', 'event')", name="op"),
+        sa.CheckConstraint("source IN ('item', 'event', 'stock')", name="source"),
+        sa.CheckConstraint("op IN ('add', 'revise', 'retire', 'event', 'opening')", name="op"),
     )
-    # An item is added once and an event published once: this index is what
-    # makes the backfill idempotent, and what lets the triggers and the
-    # backfill race without double-publishing.
+    # An item is added once, an event published once, and a shelf's opening
+    # balance published once: this index is what makes the backfill
+    # idempotent, and what lets the triggers and the backfill race without
+    # double-publishing.
     op.execute("""
         CREATE UNIQUE INDEX uq_ledger_outbox_once ON ledger_outbox (source, source_id)
-         WHERE op IN ('add', 'event')
+         WHERE op IN ('add', 'event', 'opening')
     """)
     op.execute("CREATE INDEX ix_ledger_outbox_pending ON ledger_outbox (id) WHERE published_at IS NULL")
     op.execute("CREATE INDEX ix_ledger_outbox_source ON ledger_outbox (source, source_id)")

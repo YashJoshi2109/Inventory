@@ -46,6 +46,8 @@ REAL_ITEMS = [
     ("IT-RFID-ANT-001", "RFID patch antenna", "IT & Networking",
      [("3074257BF7194E4000001A85", "rfid_epc", True), ("SEAR017", "qr", False)]),  # SGTIN-96
     ("IT-STO-HDD-002", "Spare hard disk drive", "IT & Networking", []),     # no barcode yet
+    ("FE-SCOPE-PROBE-001", "Oscilloscope probe kit", "Field & Test Equipment",
+     [("E280111222233344440040", "qr+code128", True)]),                    # stock with no events
 ]
 
 
@@ -170,6 +172,12 @@ def seed(conn: Connection, actor_username: str = "lab-manager") -> dict[str, int
     ev("IMPORT", "IT-RFID-ANT-001", 12, 1, to="C1", source="import")
     ev("ADJUSTMENT", "IT-RFID-ANT-001", 13, 1, to="C1", reason="found during audit")
     ev("CYCLE_COUNT", "IT-RFID-ANT-001", 14, 2, to="C1")
+    # Production holds stock rows no event ever wrote (a seed or an import):
+    # 15 of its 27 real stock rows. This is one.
+    conn.execute(text("""
+        INSERT INTO stock_levels (item_id, location_id, quantity, last_event_at)
+        VALUES (:i, :l, 3, :t)
+    """), {"i": ids["FE-SCOPE-PROBE-001"], "l": ids["D2"], "t": T0})
     return ids
 
 
@@ -184,4 +192,5 @@ EXPECTED_LOCATION = {
     "SUP-BROWNBOX-001": "LOC-B1",     # all that is left is on B1
     "IT-RFID-ANT-001": "LOC-C1",
     "IT-STO-HDD-002": None,           # never stocked
+    "FE-SCOPE-PROBE-001": "LOC-D2",   # an opening balance: stock with no event history
 }

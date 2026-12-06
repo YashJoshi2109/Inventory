@@ -361,6 +361,33 @@ def event_row(f: EventFacts) -> dict[str, str]:
 
 # -- database side ----------------------------------------------------------------
 
+# A stock_levels row (alias s) that no inventory event of its item ever moved
+# into or out of.
+_UNTOUCHED = """NOT EXISTS (
+    SELECT 1 FROM inventory_events e
+     WHERE e.item_id = s.item_id
+       AND (e.to_location_id = s.location_id OR e.from_location_id = s.location_id))"""
+
+
+def opening_row(event_id: str, device_id: str, seq: int, at: datetime, ledger_item_id: str,
+                code: str, quantity: Decimal) -> dict[str, str]:
+    """A shelf's stock that the cloud holds with no event behind it, as one placement.
+
+    The cloud device mints it, with a seq taken from the same sequence its
+    inventory events use, so no event will ever share its id. It is dated when
+    the stock row was last written, which is before any event of the item, so
+    a later event still decides where the item is.
+    """
+    row = {c: "" for c in EVENT_COLUMNS}
+    row.update({
+        "event_id": event_id, "device_id": device_id, "seq": str(seq), "user": CLOUD_USER,
+        "datetime_utc": utc(at), "event_type": "gtin", "value": ledger_item_id,
+        "location_context": code, "command_context": "place",
+        "notes": f"cloud opening balance qty={qty(quantity)}; stock recorded in the cloud with no event history",
+    })
+    return row
+
+
 async def cloud_device_id(session: AsyncSession) -> str:
     dev = (await session.execute(text("SELECT device_id FROM ledger_identity WHERE id = 1"))).scalar_one_or_none()
     if not dev:
@@ -400,6 +427,7 @@ class BackfillReport:
     enqueued_items: int = 0
     enqueued_retires: int = 0
     enqueued_events: int = 0
+    enqueued_opening_balances: int = 0
     delivered: "DeliveryReport | None" = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -445,6 +473,19 @@ async def backfill(session: AsyncSession, deliver_now: bool = True) -> BackfillR
         RETURNING id
     """))
     report.enqueued_events = len(r.all())
+    # Stock the cloud holds on a shelf that no event ever touched for that
+    # item: it was written straight into stock_levels (a seed or an import),
+    # so there is no event to publish, and without a row the ledger would say
+    # "never seen" about an item the cloud says is on that shelf.
+    r = await session.execute(text(f"""
+        INSERT INTO ledger_outbox (source, source_id, op)
+        SELECT 'stock', s.id, 'opening' FROM stock_levels s JOIN items i ON i.id = s.item_id
+         WHERE i.owner_id IS NULL AND s.quantity > 0 AND {_UNTOUCHED}
+         ORDER BY s.last_event_at, s.id
+        ON CONFLICT DO NOTHING
+        RETURNING id
+    """))
+    report.enqueued_opening_balances = len(r.all())
     await session.flush()
     if deliver_now:
         report.delivered = await deliver(session, limit=None)
@@ -460,6 +501,7 @@ class DeliveryReport:
     errors: list[str] = field(default_factory=list)
     unrepresented_identifiers: int = 0
     withheld_cloud_epcs: int = 0
+    opening_balances: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -505,7 +547,7 @@ class _Lookup:
         order this install minted them -- the order the stock service applied
         them. A cycle count is not replayed: it records a count, not a move.
         """
-        rows = (await self.s.execute(text("""
+        rows = (await self.s.execute(text(f"""
             SELECT loc, sum(delta) FROM (
                 SELECT to_location_id AS loc, quantity AS delta FROM inventory_events
                  WHERE item_id = :i AND seq <= :s AND to_location_id IS NOT NULL
@@ -514,6 +556,10 @@ class _Lookup:
                 SELECT from_location_id, -quantity FROM inventory_events
                  WHERE item_id = :i AND seq <= :s AND from_location_id IS NOT NULL
                    AND event_kind <> 'CYCLE_COUNT'
+                UNION ALL
+                -- opening balances: stock no event of this item ever moved
+                SELECT s.location_id, s.quantity FROM stock_levels s
+                 WHERE s.item_id = :i AND s.quantity > 0 AND {_UNTOUCHED}
             ) moves GROUP BY loc HAVING sum(delta) > 0
         """), {"i": item_id, "s": seq})).all()
         out: dict[str, Decimal] = {}
@@ -575,6 +621,22 @@ async def _map(session: AsyncSession, ob: LedgerOutbox, device_id: str, look: _L
         if (ev.event_kind or "").upper() in LEAVES_SHELF or not (facts.to_code and ev.to_location_id):
             facts.remaining = await look.remaining(ev.item_id, ev.seq)
         return "log", event_row(facts)
+
+    if ob.source == "stock":
+        st = (await session.execute(text(
+            "SELECT item_id, location_id, quantity, last_event_at FROM stock_levels WHERE id = :i"
+        ), {"i": ob.source_id})).one_or_none()
+        if st is None or st.quantity <= 0:
+            return None                      # emptied before it was published: nothing to say
+        found = await look.item(st.item_id)
+        code = await look.location(st.location_id)
+        if found is None or not code:
+            raise LookupError(f"stock row {ob.source_id} names an item or shelf that no longer exists")
+        seq = (await session.execute(text("SELECT nextval('inventory_event_seq')"))).scalar_one()
+        from app.core.ledger_envelope import format_event_id
+        report.opening_balances += 1
+        return "log", opening_row(format_event_id(device_id, seq), device_id, seq, st.last_event_at,
+                                  found[1].ledger_item_id, code, st.quantity)
 
     snap = json.loads(ob.snapshot) if ob.snapshot else {}
     found = await look.item(ob.source_id)

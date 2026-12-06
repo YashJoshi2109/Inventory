@@ -290,9 +290,10 @@ async def test_backfill_publishes_the_real_inventory_and_never_the_sandbox(scrat
             "SELECT ledger_item_id FROM items WHERE owner_id IS NOT NULL"))}
     assert report.device_id == dev
     rows = relay_rows(engine)
-    assert report.delivered.published == len(rows) == real_items + real_events
-    assert sum(1 for r in rows if r[2] == "items") == real_items == 8
-    assert sum(1 for r in rows if r[2] == "log") == real_events == 15
+    assert report.delivered.published == len(rows) == real_items + real_events + 1
+    assert sum(1 for r in rows if r[2] == "items") == real_items == 9
+    assert sum(1 for r in rows if r[2] == "log") == real_events + 1 == 16   # + one opening balance
+    assert (report.enqueued_opening_balances, report.delivered.opening_balances) == (1, 1)
     assert {r[1] for r in rows} == {dev}
     published_ids = {json.loads(r[3]).get("item_id") or json.loads(r[3]).get("value") for r in rows}
     assert not (published_ids & sandbox_ids)
@@ -301,7 +302,14 @@ async def test_backfill_publishes_the_real_inventory_and_never_the_sandbox(scrat
     with engine.connect() as c:
         envelopes = {r[0] for r in c.execute(sa.text(
             "SELECT e.event_id FROM inventory_events e JOIN items i ON i.id = e.item_id WHERE i.owner_id IS NULL"))}
-    assert {r[0] for r in rows if r[2] == "log"} == envelopes
+    published_events = {r[0] for r in rows if r[2] == "log"}
+    assert envelopes < published_events
+    (opening,) = [json.loads(r[3]) for r in rows if r[0] in published_events - envelopes]
+    assert (opening["location_context"], opening["command_context"], opening["user"]) == ("LOC-D2", "place", "cloud-app")
+    assert opening["notes"] == "cloud opening balance qty=3; stock recorded in the cloud with no event history"
+    with engine.connect() as c:
+        # Its seq came from the events' own sequence, so no event will ever take its id.
+        assert c.execute(sa.text("SELECT last_value FROM inventory_event_seq")).scalar_one() >= int(opening["seq"])
 
 
 @needs_pg
@@ -310,7 +318,8 @@ async def test_backfill_twice_publishes_nothing_and_changes_no_byte(scratch, ase
     engine, _, _ = scratch
     before = relay_rows(engine)
     report = await run(asession, lp.backfill)
-    assert (report.enqueued_items, report.enqueued_events, report.enqueued_retires) == (0, 0, 0)
+    assert (report.enqueued_items, report.enqueued_events, report.enqueued_retires,
+            report.enqueued_opening_balances) == (0, 0, 0, 0)
     assert report.delivered.published == 0
     assert relay_rows(engine) == before
 

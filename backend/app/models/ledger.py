@@ -76,10 +76,11 @@ class LedgerOutbox(Base):
     __tablename__ = "ledger_outbox"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    # "item" or "event": which Postgres table source_id points at.
+    # "item", "event" or "stock": which Postgres table source_id points at
+    # (items, inventory_events, stock_levels).
     source: Mapped[str] = mapped_column(String(8), nullable=False)
     source_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    # add | revise | retire (items), event (inventory_events)
+    # add | revise | retire (items), event (inventory_events), opening (stock_levels)
     op: Mapped[str] = mapped_column(String(8), nullable=False)
     # JSON, only where the source row may be gone or the time is not the
     # enqueue time: a hard-deleted item, a backfilled retire.
