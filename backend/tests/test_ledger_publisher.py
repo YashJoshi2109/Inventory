@@ -614,3 +614,42 @@ async def test_the_lab_maps_a_cloud_shelf_onto_a_printed_label_and_only_new_rows
     assert "LOC-A1" not in cat["locations"]
     cleared = (await client.put(url, json={"ledger_code": None}, headers=admin)).json()
     assert cleared["publishes_as"] == "LOC-A1"
+
+
+@needs_pg
+def test_the_outbox_never_fails_the_users_write(scratch):
+    """A duplicate outbox row must not roll back the item or event that caused it.
+
+    ledger_outbox_enqueue is INSERT ... ON CONFLICT DO NOTHING with every
+    other column defaulted, so the only constraint it can meet is the
+    once-only index, and that is absorbed. Here the debt is planted first,
+    under the ids the next item and event will take, so the triggers' own
+    inserts collide.
+    """
+    engine, _, ids = scratch
+    with engine.begin() as c:
+        item_id = c.execute(sa.text("SELECT max(id) + 1000 FROM items")).scalar_one()
+        event_id = c.execute(sa.text("SELECT max(id) + 1000 FROM inventory_events")).scalar_one()
+        c.execute(sa.text("INSERT INTO ledger_outbox (source, source_id, op) VALUES ('item', :i, 'add'), "
+                          "('event', :e, 'event')"), {"i": item_id, "e": event_id})
+    with engine.begin() as c:
+        c.execute(sa.text("""INSERT INTO items (id, sku, name, unit, unit_cost, sale_price, reorder_level,
+                             reorder_qty, lead_days, is_active, is_serialized)
+                             VALUES (:i, 'OUTBOX-DUP-001', 'Duplicate debt probe', 'pcs', 0, 0, 0, 0, 7, true, false)"""),
+                  {"i": item_id})
+        c.execute(sa.text("""INSERT INTO inventory_events (id, event_kind, item_id, to_location_id, quantity,
+                             source, requires_override) VALUES (:e, 'STOCK_IN', :i, :l, 1, 'manual', false)"""),
+                  {"e": event_id, "i": item_id, "l": ids["A1"]})
+    with engine.connect() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM items WHERE id = :i"), {"i": item_id}).scalar_one() == 1
+        assert c.execute(sa.text("SELECT count(*) FROM inventory_events WHERE id = :e"), {"e": event_id}).scalar_one() == 1
+        owed = c.execute(sa.text("""SELECT count(*) FROM ledger_outbox
+                                    WHERE (source, source_id) IN (('item', :i), ('event', :e))"""),
+                         {"i": item_id, "e": event_id}).scalar_one()
+        assert owed == 2                         # the planted rows, not doubled
+        # Every column the enqueue function leaves out has a default or allows NULL.
+        bare = c.execute(sa.text("""SELECT column_name FROM information_schema.columns
+                                    WHERE table_name = 'ledger_outbox' AND is_nullable = 'NO'
+                                      AND column_default IS NULL
+                                      AND column_name NOT IN ('source', 'source_id', 'op')""")).all()
+        assert bare == []
