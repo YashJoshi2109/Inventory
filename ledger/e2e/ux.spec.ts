@@ -3,7 +3,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startHost, cleanup, type RunningHost } from "./fixtures.ts";
+import { appReady, startHost, cleanup, type RunningHost } from "./fixtures.ts";
 
 /** Screenshots land in the repository's .playwright-mcp/ (gitignored). */
 const SHOTS = fileURLToPath(new URL("../../.playwright-mcp/", import.meta.url));
@@ -84,6 +84,7 @@ async function settled(page: Page, screen: string, timeout = 10_000) {
 }
 
 async function login(page: Page, name = "yash") {
+  await appReady(page);
   await page.getByLabel("your name").fill(name);
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await expect(page.getByRole("button", { name: "scan", exact: true })).toBeVisible();
@@ -385,6 +386,9 @@ for (const vp of VIEWPORTS) for (const theme of ["light", "dark"] as const) {
     await isolate(page);
     await page.addInitScript((t) => { localStorage.setItem("ledger-theme", t); }, theme);
     await page.goto(host.url);
+    // load fires while the app is still booting behind its loading screen;
+    // the name gate is audited once the app says it is ready, never before.
+    await appReady(page);
 
     const audit = async (screen: string) => {
       await test.step(`axe: ${screen}`, async () => {

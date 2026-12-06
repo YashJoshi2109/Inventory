@@ -3,7 +3,7 @@ import { pbkdf2Sync } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startHost, cleanup, type RunningHost } from "./fixtures.ts";
+import { appReady, startHost, cleanup, type RunningHost } from "./fixtures.ts";
 
 /**
  * Acceptance tests 4, 5, 7 and 11 through the shipped program: real host
@@ -51,6 +51,7 @@ async function open(browser: Browser, host: RunningHost, user: string): Promise<
   });
   page.on("pageerror", (e) => { throw new Error(`uncaught page error: ${e.message}`); });
   await page.goto(host.url);
+  await appReady(page);
   await page.getByLabel("your name").fill(user);
   await page.getByRole("button", { name: "Start", exact: true }).click();
   await expect(page.getByRole("button", { name: "scan", exact: true })).toBeVisible();
