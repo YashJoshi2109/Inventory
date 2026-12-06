@@ -314,6 +314,36 @@ test("the status table keeps ids, statuses, codes and times on one line, scrolli
   expect(external).toEqual([]);
 });
 
+test("Fitts: the guide, the codes views and the print view keep every control at 44 px", async ({ page }) => {
+  await isolate(page);
+  for (const vp of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(vp);
+    await page.goto(host.url);
+    await login(page);
+    const where = `${vp.width}x${vp.height}`;
+    const small = async (scope: string) => page.locator(scope).locator("button, select, input:not([type=checkbox])")
+      .evaluateAll((els) => els
+        .filter((el) => (el as HTMLElement).offsetParent !== null)
+        .map((el) => ({ name: el.getAttribute("aria-label") ?? el.textContent?.trim() ?? el.tagName, box: el.getBoundingClientRect() }))
+        .filter((c) => c.box.height < 44 || c.box.width < 44)
+        .map((c) => `${c.name} ${Math.round(c.box.width)}x${Math.round(c.box.height)}`));
+    if (await page.getByTestId("scan-guide").count() === 0) {
+      await page.getByRole("button", { name: "What to scan", exact: true }).click();
+    }
+    expect(await small('[data-testid="scan-guide"]'), `${where} guide`).toEqual([]);
+    await tab(page, "items");
+    expect(await small('[aria-label="items view"]'), `${where} items view`).toEqual([]);
+    await page.getByRole("button", { name: "Places", exact: true }).click();
+    await page.getByRole("button", { name: "Print shelf labels" }).click();
+    expect(await small(".print-toolbar"), `${where} print toolbar`).toEqual([]);
+    // Nothing on the page scrolls sideways, at either size.
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow, `${where}: sideways scroll`).toBeLessThanOrEqual(0);
+    await page.getByRole("button", { name: "Close print preview" }).click();
+  }
+  expect(external).toEqual([]);
+});
+
 test("Hick and Miller: no more than 7 top-level navigation entries", async ({ page }) => {
   await isolate(page);
   await page.goto(host.url);
@@ -373,11 +403,25 @@ for (const vp of VIEWPORTS) for (const theme of ["light", "dark"] as const) {
     await page.getByLabel("scan input").fill("NOT-A-REAL-CODE-4");
     await page.getByRole("button", { name: "Record scan", exact: true }).click();
     await expect(page.getByText(/no matching item/i)).toBeVisible();
+    // The guide is open on a first visit; audit it with a Test-a-scan answer showing.
+    await page.getByLabel("code to test").fill("LOC:A1");
+    await page.getByRole("button", { name: "Test", exact: true }).click();
+    await expect(page.getByTestId("test-scan-result")).toContainText("older label format");
     await audit("scan");
     for (const name of ["status", "items", "Event log", "sync", "health"]) {
       await tab(page, name);
       await audit(name);
     }
+    await tab(page, "items");
+    for (const view of ["Item codes", "Places", "Commands"]) {
+      await page.getByRole("button", { name: view, exact: true }).click();
+      await audit(`items: ${view}`);
+    }
+    await page.getByRole("button", { name: "Print command sheet" }).click();
+    await audit("print: command sheet");
+    await page.getByRole("button", { name: "Shelf labels", exact: true }).click();
+    await audit("print: shelf labels");
+    await page.getByRole("button", { name: "Close print preview" }).click();
     expect(external).toEqual([]);
   });
 }
