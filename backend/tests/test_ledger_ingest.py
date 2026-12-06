@@ -528,6 +528,32 @@ async def test_opposing_moves_from_two_devices_are_held_and_resolution_converges
                               json={"keep_event_id": d["event_id"]}, headers=admin)).status_code == 409
 
 
+async def test_keeping_one_side_undoes_a_chain_of_moves_newest_first(lab, client):
+    await set_mode(client, lab, "on")
+    admin = jwt(lab, "lab-admin", True)
+    phone = await Device(client, lab, "PHONE1").register()
+    desk = await Device(client, lab, "DESK1").register()
+    first = phone.event(value=ZEBRA, location_context="LOC-A1", command_context="place",
+                        datetime_utc="2026-12-06T10:00:00Z")
+    second = phone.event(value=ZEBRA, location_context="LOC-B1", command_context="place",
+                         datetime_utc="2026-12-06T10:00:03Z")
+    await phone.push([first, second])
+    other = desk.event(value=ZEBRA, location_context="LOC-C1", command_context="place",
+                       datetime_utc="2026-12-06T10:00:05Z")
+    await desk.push([other])
+    rid = lab.one("SELECT id FROM ledger_review WHERE status = 'open'")
+    assert set(json.loads(lab.one("SELECT event_ids FROM ledger_review WHERE id = :r", r=rid))) == {
+        first["event_id"], second["event_id"], other["event_id"]}
+    r = await client.post(f"/api/v1/ledger/cloud/review/{rid}/resolve", json={"keep_event_id": other["event_id"]},
+                          headers=admin)
+    assert r.status_code == 200, r.text
+    assert len(r.json()["voids"]) == 2
+    assert lab.stock("PR-ZEBRA170-001") == {"C1": Decimal(1)}
+    rec = ingest_records(lab)
+    assert (rec[first["event_id"]][0], rec[second["event_id"]][0], rec[other["event_id"]][0]) == (
+        "reversed", "reversed", "applied")
+
+
 async def test_a_cloud_write_racing_a_device_is_held_for_review(lab, client):
     from app.models.user import User
     from app.schemas.transaction import TransferRequest

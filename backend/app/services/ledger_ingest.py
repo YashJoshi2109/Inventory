@@ -1000,17 +1000,23 @@ async def resolve_conflict(session: AsyncSession, review_id: int, keep: str, use
     await _set_ingesting(session, True)
     why = f"conflict {review_id} resolved in the cloud app by {user.username}: kept {keep}"
     voids: list[str] = []
+    losers: list[tuple[str, LedgerIngest | None, InventoryEvent | None]] = []
     for loser in (i for i in ids if i != keep):
-        void_id = await _mint_cloud_void(session, cloud, loser, user, why, review_id)
-        voids.append(void_id)
         rec = await ing.target_record(loser)
         pg_id = rec.pg_event_id if rec is not None and rec.outcome == "applied" else None
         if rec is None:
-            pg_id = loser if await ing.applied_event(loser) is not None else None
-        if pg_id is not None:
-            ev = await ing.applied_event(pg_id)
-            if ev is None:
-                raise LookupError(f"{pg_id} is recorded applied but does not exist")
+            pg_id = loser                       # a cloud event: its own id
+        ev = await ing.applied_event(pg_id) if pg_id else None
+        if rec is not None and pg_id and ev is None:
+            raise LookupError(f"{pg_id} is recorded applied but does not exist")
+        losers.append((loser, rec, ev))
+    # Undo the newest first: a later move took the units an earlier one put
+    # down, so the earlier one can only be undone once the later one has been.
+    losers.sort(key=lambda t: t[2].id if t[2] is not None else 0, reverse=True)
+    for loser, rec, ev in losers:
+        void_id = await _mint_cloud_void(session, cloud, loser, user, why, review_id)
+        voids.append(void_id)
+        if ev is not None:
             plan = plan_reversal(Applied(ev.event_kind, ev.quantity, ev.from_location_id, ev.to_location_id),
                                  await ing.stock_of(ev.item_id))
             if isinstance(plan, Hold):
@@ -1024,7 +1030,7 @@ async def resolve_conflict(session: AsyncSession, review_id: int, keep: str, use
                                 at=datetime.now(timezone.utc), user=user.username, source=RESOLUTION_SOURCE,
                                 note=f"undoes {loser}: {why}")
         if rec is not None:
-            rec.outcome = "reversed" if pg_id else "voided"
+            rec.outcome = "reversed" if ev is not None else "voided"
             rec.reason = why
     kept = await ing.target_record(keep)
     if kept is not None and kept.outcome == "held":
