@@ -22,7 +22,7 @@ export type { StoreMeta } from "../store/types.ts";
 export type { CommandVerb, LocationCatalog } from "../core/locations.ts";
 export type { CountSummary } from "../core/cycleCount.ts";
 export type { FieldError, ItemDraft, ItemField, RelabelPlan } from "../core/items.ts";
-export type { HistoryEntry, ItemHistory, MovementSummary, TagPosition } from "../core/history.ts";
+export type { CorrectionMark, HistoryEntry, ItemHistory, MovementSummary, TagPosition } from "../core/history.ts";
 export type { BatchProblem, EventFields, HandheldFields, RawRfidRow } from "../core/rfidImport.ts";
 export type { AntennaMap, LiveTag, RfidTuning } from "../core/rfid.ts";
 import type { EventFields, HandheldFields, RawRfidRow } from "../core/rfidImport.ts";
@@ -400,7 +400,13 @@ export interface ReaderConfigChange {
   llrpPort?: number;
 }
 
-/** The desktop main process's live reader input (desktop/src/reader.ts). Absent elsewhere. */
+/** Item photos, kept on the device that took them (store/photos.ts). */
+export interface PhotoStore {
+  put(itemId: string, blob: Blob, takenUtc: string): Promise<void>;
+  get(itemId: string): Promise<Blob | null>;
+}
+
+/** The desktop main process's live reader input (desktop/src/reader/hub.ts). Absent elsewhere. */
 export interface ReaderChannel {
   status(): Promise<ReaderStatus>;
   /** Input not yet acknowledged, oldest first. */

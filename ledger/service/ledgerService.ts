@@ -22,7 +22,7 @@ import {
   checkItemDraft, describeEpc, draftOf, itemCommandFields, itemFields, knownCategories, nextItemId, planRelabel,
   type FieldError, type ItemDraft, type ItemFields, type RelabelPlan,
 } from "../core/items.ts";
-import { itemHistory, type ItemHistory } from "../core/history.ts";
+import { correctionMarks, itemHistory, type CorrectionMark, type ItemHistory } from "../core/history.ts";
 import { handheldColumns, type EventFields, type HandheldFields } from "../core/rfidImport.ts";
 import { missingFields, summarizeCount, type CountSummary } from "../core/cycleCount.ts";
 import type { LedgerStore, StoreMeta } from "../store/types.ts";
@@ -32,7 +32,7 @@ import {
   type SyncChannel, type SyncReport, type SyncStatus,
   type CloudChannel, type CloudSyncReport, type CloudSyncStatus,
   type MovementSummary, type RawArchive, type ReaderChannel, type ReaderConfigChange, type ReaderStatus,
-  type RfidSettings, type RfidSettingsStore,
+  type RfidSettings, type RfidSettingsStore, type PhotoStore,
 } from "./types.ts";
 import { DEFAULT_RFID_TUNING, validateAntennaMap, validateTuning } from "../core/rfid.ts";
 import { parseBatch, planBatch, type BatchPlan, type BatchProblem } from "../core/rfidImport.ts";
@@ -100,6 +100,8 @@ export interface LedgerServiceOptions {
   rawArchive?: RawArchive;
   /** Antenna map and tuning. Defaults to memory holding the reference defaults. */
   rfidSettings?: RfidSettingsStore;
+  /** Item photos, where the build keeps them (the phone). */
+  photos?: PhotoStore;
 }
 
 /** How many recent moves the Movement view lists. */
@@ -183,6 +185,7 @@ export class LedgerService {
   private readonly reader: ReaderChannel | null;
   private readonly rawArchive: RawArchive;
   private readonly rfidSettingsStore: RfidSettingsStore;
+  private readonly photos: PhotoStore | null;
 
   /** Ephemeral session state. Deliberately not persisted. */
   private user = "";
@@ -224,6 +227,7 @@ export class LedgerService {
     this.reader = opts.reader ?? null;
     this.rawArchive = opts.rawArchive ?? new MemoryRawArchive();
     this.rfidSettingsStore = opts.rfidSettings ?? new MemoryRfidSettings();
+    this.photos = opts.photos ?? null;
     this.applyLocationCatalog(this.cloudChannel?.status().catalog ?? null);
   }
 
@@ -616,6 +620,25 @@ export class LedgerService {
     );
     await this.mirrorRows({ items: [row] });
     return row;
+  }
+
+  /** True where a photo can be kept with an item (the phone build). */
+  canKeepPhotos(): boolean { return this.photos !== null; }
+
+  /** Keep a photo of an item on this device. Not a ledger row: it does not sync. */
+  async saveItemPhoto(itemId: string, blob: Blob): Promise<void> {
+    if (!this.photos) throw new Error("this build keeps no photos");
+    await this.currentItem(itemId);
+    await this.photos.put(itemId, blob, new Date(this.nowMs()).toISOString());
+  }
+
+  async itemPhoto(itemId: string): Promise<Blob | null> {
+    return this.photos ? this.photos.get(itemId) : null;
+  }
+
+  /** event_id -> how a correction changed it, for the log's strikethrough. */
+  async correctionMarks(): Promise<Record<string, CorrectionMark>> {
+    return correctionMarks(await this.store.getEvents());
   }
 
   /** The categories the form offers: the catalog sheet's, then the master's own. */

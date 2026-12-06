@@ -93,6 +93,33 @@ export function itemHistory(items: readonly ItemRow[], events: readonly EventRow
   return { itemRows, entries };
 }
 
+/** How a row has been corrected, for the log's strikethrough (manual section 4). */
+export interface CorrectionMark {
+  verb: "void" | "amend";
+  /** The correction row that did it. */
+  by: string;
+  reason: string;
+  /** For an amend, the place it now reads as ("" un-places it). */
+  location: string;
+}
+
+/** event_id -> how it was corrected, for every row an effective correction names. */
+export function correctionMarks(events: readonly EventRow[]): Record<string, CorrectionMark> {
+  const ordered = sortEvents(events.map(normalizeEventRow));
+  const c = buildCorrections(ordered);
+  const out: Record<string, CorrectionMark> = {};
+  for (const e of ordered) {
+    if (e.event_type !== "correction" || c.voided.has(e.event_id)) continue;
+    if (e.command_context === "void" && c.voided.has(e.value)) {
+      out[e.value] = { verb: "void", by: e.event_id, reason: e.notes, location: "" };
+    }
+  }
+  for (const [target, a] of c.amendments) {
+    if (!out[target]) out[target] = { verb: "amend", by: a.row.event_id, reason: a.row.notes, location: a.location };
+  }
+  return out;
+}
+
 // -- movement ------------------------------------------------------------------
 
 export interface TagPosition {

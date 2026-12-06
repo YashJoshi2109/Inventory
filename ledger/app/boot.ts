@@ -19,6 +19,7 @@ import {
   desktopApi,
 } from "../bridge/desktop.ts";
 import { DexieRawArchive, LocalRfidSettings } from "../store/rfid.ts";
+import { DexiePhotoStore } from "../store/photos.ts";
 import { installNetGuard } from "../bridge/netGuard.ts";
 import { CloudSync } from "../service/cloudSync.ts";
 import type { BootstrapReport } from "../service/types.ts";
@@ -118,6 +119,7 @@ async function bootPhone(): Promise<BootedApp> {
   const service = new LedgerService({
     store, config: DEFAULT_CONFIG, cloud,
     rawArchive: new DexieRawArchive(deviceId), rfidSettings: new LocalRfidSettings(),
+    photos: new DexiePhotoStore(deviceId),
   });
   const report = await service.bootstrap();
   return { service, hostMeta: null, report, degraded: true, pwa: true, persistence };
