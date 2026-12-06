@@ -42,7 +42,7 @@ main process (Node, desktop/src/main.ts)              renderer (Chromium, sandbo
 | `webSecurity`, `webviewTag`, `spellcheck`, `navigateOnDragDrop` | on, off, off, off |
 | Content-Security-Policy (response header on every `app://` file) | `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; ...; form-action 'none'; frame-ancestors 'none'; object-src 'none'` |
 | Network, the window | `session.webRequest` cancels every request that is not `app://`, `data:` or `blob:`, whether cloud sync is on or off. The page's CSP (`connect-src 'self'`) refuses it first. The refused requests are recorded, and the e2e suite asserts that list stays empty. Chromium background networking, component updates and the spell-check download are switched off |
-| Network, the main process | Cloud sync off (the default): no request at all. Cloud sync on: Node's `fetch`, wrapped by `src/cloud.ts`, sends only to the one origin in `config.ini` `[cloud] base_url` (https only; plain http only to `127.0.0.1`/`localhost`), never follows a redirect, and times out after 20 s. Any other request is refused and recorded with the window's refusals. These requests never pass through `webRequest` (Node's fetch is not Chromium's), so `cloud.ts` enforces the rule itself |
+| Network, the main process | Cloud sync off (the default): no request at all. Cloud sync on: Node's `fetch`, wrapped by `src/cloud.ts`, sends only to the one origin in `config.ini` `[cloud] base_url` (https only; plain http only to `127.0.0.1`/`localhost`), never follows a redirect, and times out after 20 s. Any other request is refused and recorded with the window's refusals. These requests never pass through `webRequest` (Node's fetch is not Chromium's), so `cloud.ts` enforces the rule itself. Update check off (the default): no request. On: one GET of the configured `latest.json`, enforced by `src/updates.ts` the same way (see [Updates](#updates)) |
 | Navigation / popups | `will-navigate` limited to `app://ledger` and `app://desktop`; `window.open` denied; `<webview>` refused |
 | Permissions | every permission request and check is denied (no camera, mic, location, notifications) |
 | IPC | each handler checks that the sender frame is the program's own page, and validates its arguments. Ledger rows are reduced to the contract's columns before they reach the CSV writer |
@@ -128,6 +128,40 @@ renderer (sandboxed)                main process                         cloud a
   for `127.0.0.1` or `localhost` (a local backend under test). A refused value is shown on the
   Sync tab and cloud sync stays off.
 
+## Updates
+
+The program can say when a newer version is published. It never downloads or installs
+anything itself: it links to the download page (`/download` in the cloud app), and the
+person replaces the program by hand. The data folder is not touched.
+
+- **Off by default.** Help > **Check for Updates Automatically** turns it on (and off).
+  While it is off, `src/updates.ts` sends nothing, and **Check for Updates Now** is greyed
+  out.
+- **What it fetches.** Exactly one URL, the release's `latest.json`
+  ([RELEASING.md](RELEASING.md)), with Node's fetch from the main process: https only, no
+  redirects, 15 s timeout, 64 KB cap, and only while `net.isOnline()`. Any other URL is
+  refused and recorded with the program's other refused requests. A first check runs 15 s
+  after start, then every 6 hours.
+- **What it says.** A newer stable version brings up one dialog per version per session
+  ("Inventory Ledger 1.2.0 is available", **Download** / **Later**), and Help gains
+  **Version 1.2.0 Available: Download…**. A pre-release is offered only to a pre-release
+  build. A broken or unreachable `latest.json` is reported as a failed check, never as a
+  version.
+- **Settings.** `config.ini`:
+
+  ```ini
+  [updates]
+  check_for_updates = yes        ; yes | no, default no
+  url = https://storage.googleapis.com/<bucket>/desktop/latest.json   ; optional override
+  download_page = https://inventory-brown-beta.vercel.app/download    ; optional override
+  ```
+
+  The defaults for `url` and `download_page` are compiled in by `scripts/build.mjs` from
+  `LEDGER_UPDATES_URL` and `LEDGER_DOWNLOAD_PAGE_URL`; the release workflow sets both. A
+  local build has no update address, and the Help menu says so.
+- **Version.** `app.getVersion()`, which is `desktop/package.json`'s version. The release
+  workflow stamps the tag's version into it at build time; Help > About shows it.
+
 ## Desktop-only extras (and nothing else)
 
 - **Sync tab, Choose folder…**: the native folder picker. It is shown only when the
@@ -142,6 +176,9 @@ renderer (sandboxed)                main process                         cloud a
 
 ## Building
 
+Releases are built by `.github/workflows/release.yml` from a version tag; see
+[RELEASING.md](RELEASING.md).
+
 ```bash
 (cd ../ledger && npm ci && npm run build)   # the UI bundle the program serves
 npm ci
@@ -155,7 +192,7 @@ npm start             # run from source
 
 ```bash
 npm run typecheck
-npm test              # vitest: src/cloud.ts against an in-memory relay, with a phone beside it
+npm test              # vitest: src/cloud.ts against an in-memory relay, src/updates.ts, latest.json
 npm run test:e2e      # Playwright _electron; uses release/'s packaged binary when present
 npm run screenshots   # light and dark shots into ../.playwright-mcp/
 npm run test:e2e:cloud   # cloud sync against a LOCAL backend on PostgreSQL (below)
@@ -174,8 +211,8 @@ token and the program is back to zero requests; axe finds nothing on the Sync ta
 and dark, every control is at least 44 px; and screenshots of the off, online and offline
 states land in `../.playwright-mcp/desktop-cloud-*.png`.
 
-`LEDGER_DESKTOP_SOURCE=1` forces the source build. CI (`.github/workflows/desktop.yml`)
-builds and runs the unit tests and the e2e suite on `windows-latest` and `macos-latest`,
+`LEDGER_DESKTOP_SOURCE=1` forces the source build. CI (`.github/workflows/desktop.yml`, which calls
+`desktop-build.yml`, the build that `release.yml` also uses) builds and runs the unit tests and the e2e suite on `windows-latest` and `macos-latest`,
 and the cloud e2e on `ubuntu-latest` (a PostgreSQL service container, the source build
 under Xvfb). It also unzips the
 Windows zip and checks that the portable exe writes `config.ini` and `data/log_*.csv` beside

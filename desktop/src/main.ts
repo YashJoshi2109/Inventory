@@ -35,6 +35,16 @@ import { resolvePaths, type Paths } from "./paths.ts";
 import { loadWindowState, saveWindowState, type WindowState } from "./windowState.ts";
 import { CH } from "./channels.ts";
 import { CloudController } from "./cloud.ts";
+import { UpdateChecker, type UpdateStatus } from "./updates.ts";
+
+// Compiled in by scripts/build.mjs from the build's environment (the release
+// workflow sets them); absent in a plain source build.
+declare const __LEDGER_UPDATES_URL__: string | undefined;
+declare const __LEDGER_DOWNLOAD_PAGE_URL__: string | undefined;
+const BUILD_UPDATES_URL = typeof __LEDGER_UPDATES_URL__ === "string" ? __LEDGER_UPDATES_URL__ : "";
+const BUILD_DOWNLOAD_PAGE_URL = typeof __LEDGER_DOWNLOAD_PAGE_URL__ === "string" && __LEDGER_DOWNLOAD_PAGE_URL__
+  ? __LEDGER_DOWNLOAD_PAGE_URL__
+  : "https://inventory-brown-beta.vercel.app/download";
 
 const SCHEME = "app";
 const UI_HOST = "ledger";
@@ -114,6 +124,9 @@ let config: ConfigFile;
 let pin: AdminPin;
 let install: FolderInstall;
 let cloud: CloudController;
+let updates: UpdateChecker;
+/** The newer version already announced in a dialog this session, so it is said once. */
+let announcedVersion = "";
 let mainWindow: BrowserWindow | null = null;
 let pinWindow: BrowserWindow | null = null;
 
@@ -391,6 +404,70 @@ function whereIsMyData(): void {
   void shown.then((r) => { if (r.response === 0) void shell.openPath(paths.data); });
 }
 
+function openDownloadPage(): void {
+  const page = updates.downloadPage();
+  if ("url" in page) void shell.openExternal(page.url);
+  else void dialog.showMessageBox({ type: "warning", message: "No download page is configured.", detail: page.error });
+}
+
+function updateStatusLine(s: UpdateStatus): string {
+  switch (s.state) {
+    case "off": return "";
+    case "checking": return "Checking for updates…";
+    case "offline": return "Offline: updates not checked";
+    case "unconfigured": return "No update address configured";
+    case "current": return `Up to date (version ${app.getVersion()})`;
+    case "available": return `You have version ${app.getVersion()}`;
+    case "error": return "The last update check failed";
+  }
+}
+
+function updateMenuItems(): MenuItemConstructorOptions[] {
+  const s = updates.status();
+  const items: MenuItemConstructorOptions[] = [];
+  if (s.state === "available") {
+    items.push({ label: `Version ${s.latest.version} Available: Download…`, click: openDownloadPage });
+  }
+  items.push({
+    label: "Check for Updates Automatically",
+    type: "checkbox",
+    checked: updates.enabled(),
+    click: (item) => updates.setEnabled(item.checked),
+  });
+  items.push({
+    label: "Check for Updates Now",
+    enabled: updates.enabled() && s.state !== "checking",
+    click: () => void updates.checkNow().then((r) => { if (r.state !== "available") showUpdateResult(r); }),
+  });
+  const line = updateStatusLine(s);
+  if (line) items.push({ label: line, enabled: false });
+  return items;
+}
+
+function showUpdateResult(s: UpdateStatus): void {
+  const message = updateStatusLine(s);
+  if (!message) return;
+  const detail = s.state === "error" || s.state === "unconfigured" ? s.error : undefined;
+  void dialog.showMessageBox({ type: "info", title: "Check for updates", message, detail });
+}
+
+function onUpdateStatus(s: UpdateStatus): void {
+  Menu.setApplicationMenu(buildMenu());
+  if (s.state !== "available" || s.latest.version === announcedVersion) return;
+  announcedVersion = s.latest.version;
+  const opts: Electron.MessageBoxOptions = {
+    type: "info",
+    title: "Update available",
+    message: `Inventory Ledger ${s.latest.version} is available.`,
+    detail: `You have version ${app.getVersion()}. Download the new version from the lab's download page. Nothing is installed automatically, and your data folder stays as it is.`,
+    buttons: ["Download", "Later"],
+    defaultId: 0,
+    cancelId: 1,
+  };
+  const shown = mainWindow ? dialog.showMessageBox(mainWindow, opts) : dialog.showMessageBox(opts);
+  void shown.then((r) => { if (r.response === 0) openDownloadPage(); });
+}
+
 function buildMenu(): Menu {
   const mac = process.platform === "darwin";
   const file: MenuItemConstructorOptions = {
@@ -433,6 +510,8 @@ function buildMenu(): Menu {
       role: "help",
       submenu: [
         { label: "Where Is My Data?", click: whereIsMyData },
+        { type: "separator" },
+        ...updateMenuItems(),
         ...(mac ? [] : [{ type: "separator" } as MenuItemConstructorOptions, { role: "about" } as MenuItemConstructorOptions]),
       ],
     },
@@ -470,6 +549,19 @@ if (!app.requestSingleInstanceLock()) {
     (globalThis as Record<string, unknown>).__ledgerCloud = cloud;
     cloud.start();
     powerMonitor.on("resume", () => cloud.tick());
+    updates = new UpdateChecker({
+      settings: { get: (k) => config.getIn("updates", k), set: (e) => config.setIn("updates", e) },
+      currentVersion: app.getVersion(),
+      defaultUrl: BUILD_UPDATES_URL,
+      defaultDownloadPage: BUILD_DOWNLOAD_PAGE_URL,
+      // Node's fetch, like cloud sync's; updates.ts sends to exactly one URL.
+      fetchImpl: globalThis.fetch,
+      isOnline: () => net.isOnline(),
+      onRefused: (line) => { if (blockedRequests.length < 500) blockedRequests.push(line); },
+      onChange: onUpdateStatus,
+    });
+    (globalThis as Record<string, unknown>).__ledgerUpdates = updates;
+    updates.start();
     app.setAboutPanelOptions({
       applicationName: "Inventory Ledger",
       applicationVersion: app.getVersion(),

@@ -44,7 +44,15 @@ const common = {
   logLevel: "warning",
 };
 
-await build({ ...common, entryPoints: [join(here, "src", "main.ts")], outfile: join(out, "main.cjs") });
+// The update checker's defaults (src/updates.ts), from the build's environment.
+// The release workflow sets both; a local build leaves the update address
+// empty, and Help > Check for Updates then says none is configured.
+const mainDefine = {
+  __LEDGER_UPDATES_URL__: JSON.stringify(process.env.LEDGER_UPDATES_URL ?? ""),
+  __LEDGER_DOWNLOAD_PAGE_URL__: JSON.stringify(process.env.LEDGER_DOWNLOAD_PAGE_URL ?? ""),
+};
+
+await build({ ...common, define: mainDefine, entryPoints: [join(here, "src", "main.ts")], outfile: join(out, "main.cjs") });
 await build({ ...common, entryPoints: [join(here, "src", "preload.ts")], outfile: join(out, "preload.cjs") });
 await build({ ...common, entryPoints: [join(here, "src", "pinPreload.ts")], outfile: join(out, "pinPreload.cjs") });
 
