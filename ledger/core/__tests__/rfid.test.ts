@@ -6,10 +6,11 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_RFID_TUNING, WindowEngine, antennaLabel, confidenceScore, normalizeAntenna,
+  DEFAULT_RFID_TUNING, WindowEngine, antennaLabel, confidenceScore, formatFixed, normalizeAntenna,
   normalizedConfidence, validateAntennaMap, validateTuning, zoneFor,
   type Observation, type RfidTuning,
 } from "../rfid.ts";
+import { observationFields } from "../rfidImport.ts";
 
 const ZONES = { 1: "LOC-ZONE-A", 2: "LOC-ZONE-B", 3: "LOC-ZONE-C", 4: "LOC-ZONE-D" } as const;
 const T0 = 1_800_000_000_000;
@@ -141,6 +142,25 @@ describe("hysteresis", () => {
   it("is deterministic: the same script gives the same observations", () => {
     const script = [at(1), at(2), at(2), at(2), {}, at(3)];
     expect(run(engine(), script).out).toEqual(run(engine(), script).out);
+  });
+});
+
+describe("formatFixed rounds as the reference's f-strings do (review finding 5)", () => {
+  it("ties go to even, and a value just under a tie stays under", () => {
+    expect([formatFixed(0.125, 2), formatFixed(0.375, 2), formatFixed(0.295, 2), formatFixed(2.5, 0), formatFixed(3.5, 0)])
+      .toEqual(["0.12", "0.38", "0.29", "2", "4"]);
+    expect([formatFixed(-54.25, 1), formatFixed(-54.35, 1), formatFixed(-0.04, 1), formatFixed(-71, 1)])
+      .toEqual(["-54.2", "-54.4", "-0.0", "-71.0"]);
+    expect(formatFixed(1, 2)).toBe("1.00");
+  });
+
+  it("an observation whose confidence is an exact tie is written as the reference writes it", () => {
+    // C = 0.1 * 10 + 1.5 * (-79 + 90) = 17.5 points; 17.5 / 140 = 0.125 exactly.
+    const e = engine();
+    e.add({ epc: epc(5), label: "1", rssiDbm: -79, count: 10, readerId: "r" });
+    const [o] = e.flush(T0 + WINDOW_MS);
+    expect(o.confidence).toBe(0.125);
+    expect(observationFields(o).confidence).toBe("0.12");
   });
 });
 

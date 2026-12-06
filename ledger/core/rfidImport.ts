@@ -21,7 +21,7 @@
 import type { EventColumn } from "./schema.ts";
 import { looksLikeEpc } from "./epc.ts";
 import {
-  DEFAULT_RFID_TUNING, RSSI_MAX_DBM, RSSI_MIN_DBM, WindowEngine, antennaLabel, confidenceScore,
+  DEFAULT_RFID_TUNING, RSSI_MAX_DBM, RSSI_MIN_DBM, WindowEngine, antennaLabel, confidenceScore, formatFixed,
   isoUtc, normalizeAntenna, normalizedConfidence, splitAntennaLabel,
   type AntennaMap, type Observation, type RfidTuning,
 } from "./rfid.ts";
@@ -188,7 +188,7 @@ export function handheldColumns(h: HandheldFields | undefined): { columns: Parti
   if (has(h.avg_rssi_dbm)) {
     const v = readRssi(String(h.avg_rssi_dbm).trim());
     if (typeof v === "string") throw new Error(`avg_rssi_dbm: ${v}`);
-    columns.avg_rssi_dbm = v.toFixed(RSSI_DECIMALS);
+    columns.avg_rssi_dbm = formatFixed(v, RSSI_DECIMALS);
   }
   if (has(h.read_count)) {
     const n = Number(h.read_count);
@@ -247,11 +247,11 @@ export function observationFields(obs: Observation, opts: { user?: string; notes
     command_context: "",
     reader_id: obs.readerId || readerId || "",
     antenna_id: port,
-    avg_rssi_dbm: obs.avgRssiDbm === null ? "" : obs.avgRssiDbm.toFixed(RSSI_DECIMALS),
+    avg_rssi_dbm: obs.avgRssiDbm === null ? "" : formatFixed(obs.avgRssiDbm, RSSI_DECIMALS),
     read_count: String(obs.readCount),
     window_start_utc: isoUtc(obs.windowStartMs),
     window_end_utc: isoUtc(obs.windowEndMs),
-    confidence: obs.confidence.toFixed(CONFIDENCE_DECIMALS),
+    confidence: formatFixed(obs.confidence, CONFIDENCE_DECIMALS),
     notes: opts.notes ?? obs.kind,
   };
 }

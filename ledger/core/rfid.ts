@@ -440,6 +440,37 @@ export class WindowEngine {
 /** Dwells of silence, after the lost one, before a tag is forgotten. */
 export const FORGET_AFTER_DWELLS = 2;
 
+/** Digits JavaScript prints of a number's exact binary value (toFixed's maximum). */
+const EXACT_FRACTION_DIGITS = 100;
+
+/**
+ * `value` with `decimals` places, rounded exactly as Python's
+ * `f"{value:.{decimals}f}"` rounds: on the number's exact binary value, ties
+ * to even. The reference writes avg_rssi_dbm and confidence that way; JS
+ * `toFixed` sends an exact tie (0.125) up, and `Math.round(x * 100)` rounds
+ * a value that is not a tie at all (0.295 is 0.29499...) up as well.
+ */
+export function formatFixed(value: number, decimals: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  const negative = value < 0 || Object.is(value, -0);
+  const exact = Math.abs(value).toFixed(EXACT_FRACTION_DIGITS);
+  const [whole, fraction] = exact.split(".");
+  const kept = fraction.slice(0, decimals);
+  const rest = fraction.slice(decimals);
+  const digits = whole + kept;
+  let roundUp = false;
+  if (rest[0] > "5") roundUp = true;
+  else if (rest[0] === "5") {
+    const beyond = /[1-9]/.test(rest.slice(1));
+    roundUp = beyond || Number(digits[digits.length - 1]) % 2 === 1;
+  }
+  let n = BigInt(digits);
+  if (roundUp) n += 1n;
+  const padded = n.toString().padStart(decimals + 1, "0");
+  const body = decimals ? `${padded.slice(0, -decimals)}.${padded.slice(-decimals)}` : padded;
+  return negative ? `-${body}` : body;
+}
+
 /** ISO-8601 UTC to the second, the contract's timestamp format. */
 export function isoUtc(ms: number): string {
   return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
