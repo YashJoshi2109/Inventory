@@ -47,6 +47,11 @@ class Item(Base):
     # and gets edited; see the migration for why that would break the link.
     ledger_item_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True,
                                                 server_default=FetchedValue())
+    # The ledger device that registered this item offline (its `add` row came
+    # through the relay), or None for an item created in the cloud app. The
+    # cloud never publishes an `add` for such an item: the device already did,
+    # and a second `add` would read as the same id minted twice (migration 018).
+    ledger_origin: Mapped[str | None] = mapped_column(String(40))
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id", ondelete="SET NULL"))
