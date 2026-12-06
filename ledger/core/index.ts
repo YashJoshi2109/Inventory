@@ -9,6 +9,7 @@ export * from "./merge.ts";
 export * from "./registry.ts";
 export * from "./corrections.ts";
 export * from "./status.ts";
+export * from "./stock.ts";
 export * from "./compat.ts";
 export * from "./pin.ts";
 export * from "./sync.ts";

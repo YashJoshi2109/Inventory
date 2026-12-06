@@ -71,7 +71,7 @@ describe("the cloud's rows, pulled by a phone", () => {
     expect(p.malformed).toEqual([]);
     expect(p.skipped).toEqual([]);
     expect(p.items).toHaveLength(9);
-    expect(p.events).toHaveLength(16);
+    expect(p.events).toHaveLength(25);                         // 16 history rows + 9 stock rows
     expect(new Set(p.events.map((e) => e.device_id))).toEqual(new Set([CLOUD]));
   });
 
