@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appReady, startHost, cleanup, type RunningHost } from "./fixtures.ts";
+import { BUDGETS } from "./budgets.ts";
 
 /** Screenshots land in the repository's .playwright-mcp/ (gitignored). */
 const SHOTS = fileURLToPath(new URL("../../.playwright-mcp/", import.meta.url));
@@ -67,7 +68,7 @@ async function withDeadline<T>(work: Promise<T>, ms: number, message: string): P
  * still moving, so a stall is a clear failure in seconds, not a test timeout
  * minutes later.
  */
-async function settled(page: Page, screen: string, timeout = 10_000) {
+async function settled(page: Page, screen: string, timeout = BUDGETS.settleMs) {
   try {
     await page.waitForFunction(() => document.fonts.status === "loaded"
       && document.getAnimations().every((a) =>
@@ -381,8 +382,65 @@ const VIEWPORTS = [
   { name: "phone", width: 390, height: 844 },
 ] as const;
 
+const WCAG_21_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
+
+/**
+ * One axe audit of one screen, at rest, inside its own budget.
+ *
+ * Scope: "page" audits the whole document; "main" audits only <main>. The top
+ * bar and the navigation are one component on every tab, so each run audits
+ * them whole on the name gate, on the first screen after sign-in, and on the
+ * print overlay (rendered outside <main>); the other tabs differ only inside
+ * <main>, so that is all they audit. Every WCAG 2.1 A and AA rule stays on:
+ * nothing is disabled to save time.
+ *
+ * Legacy mode runs axe.run in the page. The default mode runs axe in parts and
+ * opens a fresh page for the last step of every audit, which exists to reach
+ * cross-origin iframes; this app has none, and on a Windows runner that extra
+ * page (a renderer process each time, 13 per run) took up to 10 s to create.
+ *
+ * The time each audit took is logged, so a slow runner shows up as a trend
+ * long before it shows up as a failure.
+ */
+async function axeAudit(page: Page, screen: string, scope: "page" | "main"): Promise<void> {
+  await test.step(`axe: ${screen}`, async () => {
+    await settled(page, screen);
+    const builder = new AxeBuilder({ page }).withTags(WCAG_21_AA).setLegacyMode(true);
+    if (scope === "main") builder.include("main");
+    const started = Date.now();
+    const result = await withDeadline(builder.analyze(), BUDGETS.axeAuditMs,
+      `${screen}: axe did not finish in ${BUDGETS.axeAuditMs} ms`);
+    const ms = Date.now() - started;
+    const nodes = await page.evaluate((sel) => document.querySelectorAll(`${sel} *`).length,
+      scope === "main" ? "main" : "html");
+    console.log(`axe ${screen} (${scope}, ${nodes} elements): ${ms} ms`);
+    const summary = result.violations.map((v) =>
+      `${screen}: ${v.id} (${v.impact}) x${v.nodes.length} — ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`);
+    expect(summary).toEqual([]);
+  });
+}
+
+test("the loading screen is audited on purpose, and it is accessible", async ({ page }) => {
+  await isolate(page);
+  // Hold the app's first question to the host, so it stays on the loading
+  // screen for exactly as long as this test needs.
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/meta", async (route) => { await held; await route.continue(); });
+  await page.goto(host.url);
+  await expect(page.locator("[aria-busy=true]")).toBeAttached();
+  await expect(page.locator("html")).not.toHaveAttribute("data-app-ready");
+  await axeAudit(page, "loading screen", "page");
+  await expect(page.getByRole("status").filter({ hasText: "Starting the inventory ledger" })).toBeAttached();
+  release();
+  await appReady(page);
+  await expect(page.getByLabel("your name")).toBeVisible();
+  expect(external).toEqual([]);
+});
+
 for (const vp of VIEWPORTS) for (const theme of ["light", "dark"] as const) {
-  test(`WCAG 2.1 AA: axe finds no violations on any screen (${vp.name}, ${theme})`, async ({ page }) => {    await page.setViewportSize({ width: vp.width, height: vp.height });
+  test(`WCAG 2.1 AA: axe finds no violations on any screen (${vp.name}, ${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
     await isolate(page);
     await page.addInitScript((t) => { localStorage.setItem("ledger-theme", t); }, theme);
     await page.goto(host.url);
@@ -390,19 +448,7 @@ for (const vp of VIEWPORTS) for (const theme of ["light", "dark"] as const) {
     // the name gate is audited once the app says it is ready, never before.
     await appReady(page);
 
-    const audit = async (screen: string) => {
-      await test.step(`axe: ${screen}`, async () => {
-        await settled(page, screen);
-        const result = await withDeadline(
-          new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze(),
-          20_000, `${screen}: axe did not finish in 20 s`);
-        const summary = result.violations.map((v) =>
-          `${screen}: ${v.id} (${v.impact}) x${v.nodes.length} — ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`);
-        expect(summary).toEqual([]);
-      });
-    };
-
-    await audit("name gate");
+    await axeAudit(page, "name gate", "page");
     await login(page);
     await page.getByLabel("scan input").fill("NOT-A-REAL-CODE-4");
     await page.getByRole("button", { name: "Record scan", exact: true }).click();
@@ -411,20 +457,20 @@ for (const vp of VIEWPORTS) for (const theme of ["light", "dark"] as const) {
     await page.getByLabel("code to test").fill("LOC:A1");
     await page.getByRole("button", { name: "Test", exact: true }).click();
     await expect(page.getByTestId("test-scan-result")).toContainText("older label format");
-    await audit("scan");
+    await axeAudit(page, "scan", "page");
     for (const name of ["status", "items", "Event log", "sync", "health"]) {
       await tab(page, name);
-      await audit(name);
+      await axeAudit(page, name, "main");
     }
     await tab(page, "items");
     for (const view of ["Item codes", "Places", "Commands"]) {
       await page.getByRole("button", { name: view, exact: true }).click();
-      await audit(`items: ${view}`);
+      await axeAudit(page, `items: ${view}`, "main");
     }
     await page.getByRole("button", { name: "Print command sheet" }).click();
-    await audit("print: command sheet");
+    await axeAudit(page, "print: command sheet", "page");
     await page.getByRole("button", { name: "Shelf labels", exact: true }).click();
-    await audit("print: shelf labels");
+    await axeAudit(page, "print: shelf labels", "page");
     await page.getByRole("button", { name: "Close print preview" }).click();
     expect(external).toEqual([]);
   });
