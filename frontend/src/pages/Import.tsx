@@ -811,7 +811,10 @@ export function Import() {
         const totalRows = jobs.reduce((s, j) => s + j.total_rows, 0);
         const imported = jobs.reduce((s, j) => s + j.imported_rows, 0);
         const errors = jobs.reduce((s, j) => s + j.error_rows, 0);
-        const successRate = totalRows > 0 ? Math.round((imported / totalRows) * 100) : 0;
+        const updated = jobs.reduce((s, j) => s + j.skipped_rows, 0);
+        // skipped_rows are existing items the import updated, not failures,
+        // so they count as successful rows. With no rows there is no rate.
+        const successRate = totalRows > 0 ? Math.round(((imported + updated) / totalRows) * 100) : null;
         return (
           <div className="rounded-2xl p-4 space-y-3"
             style={{ background: "var(--bg-card)", border: "1px solid var(--border-card)" }}>
@@ -821,9 +824,9 @@ export function Import() {
             {[
               { label: "Total Runs", value: jobs.length, color: "var(--accent)" },
               { label: "Rows Imported", value: imported.toLocaleString(), color: "var(--accent-success)" },
-              { label: "Rows Updated", value: jobs.reduce((s, j) => s + j.skipped_rows, 0).toLocaleString(), color: "var(--accent-cyan)" },
+              { label: "Rows Updated", value: updated.toLocaleString(), color: "var(--accent-cyan)" },
               { label: "Errors", value: errors, color: errors > 0 ? "var(--accent-danger)" : "var(--text-muted)" },
-              { label: "Success Rate", value: `${successRate}%`, color: successRate >= 90 ? "var(--accent-success)" : "var(--accent-warning)" },
+              { label: "Success Rate", value: successRate == null ? "—" : `${successRate}%`, color: successRate == null ? "var(--text-muted)" : successRate >= 90 ? "var(--accent-success)" : "var(--accent-warning)" },
             ].map(({ label, value, color }) => (
               <div key={label} className="flex items-center justify-between">
                 <span className="text-xs" style={{ color: "var(--text-secondary)" }}>{label}</span>

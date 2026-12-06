@@ -178,6 +178,18 @@ export interface DashboardStats {
   category_breakdown: Array<{ id: number; name: string; color: string | null; icon: string | null; count: number }>;
   recent_activity: InventoryEvent[];
   top_consumed: Array<{ id: number; sku: string; name: string; total_consumed: number }>;
+  /** Only KPIs whose earlier value the database records; absent = no trend. */
+  trends?: KpiTrend[];
+}
+
+export interface KpiTrend {
+  key: string;
+  current: number;
+  previous: number;
+  window: string;
+  label: string;
+  previous_start: string;
+  previous_end: string;
 }
 
 // ─── Scan ─────────────────────────────────────────────────────────────────────

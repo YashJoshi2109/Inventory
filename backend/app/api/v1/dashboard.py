@@ -16,7 +16,7 @@ from app.repositories.transaction_repo import (
     InventoryEventRepository,
     StockLevelRepository,
 )
-from app.schemas.transaction import DashboardStats, EmailServiceStatusRead, InventoryEventRead
+from app.schemas.transaction import DashboardStats, EmailServiceStatusRead, InventoryEventRead, KpiTrend
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -95,6 +95,12 @@ async def get_dashboard_stats(request: Request, session: DbSession, current_user
     # Active alerts
     active_alerts = await alert_repo.count_active(owner_id=owner_id)
 
+    trends = await _kpi_trends(
+        event_repo, alert_repo, now=now, today_start=today_start,
+        txn_today=txn_today, active_alerts=active_alerts,
+        actor_id=txn_actor_id, owner_id=owner_id,
+    )
+
     # Category breakdown
     cats_with_counts = await cat_repo.get_all_with_counts(owner_id=owner_id)
     category_breakdown = [
@@ -127,4 +133,58 @@ async def get_dashboard_stats(request: Request, session: DbSession, current_user
         category_breakdown=category_breakdown,
         recent_activity=recent_activity,
         top_consumed=top_consumed,
+        trends=trends,
     )
+
+
+async def _kpi_trends(
+    event_repo: InventoryEventRepository,
+    alert_repo: AlertRepository,
+    *,
+    now: datetime,
+    today_start: datetime,
+    txn_today: int,
+    active_alerts: int,
+    actor_id: int | None,
+    owner_id: int | None,
+) -> list[KpiTrend]:
+    """Trends for the KPIs whose history the database actually records.
+
+    - transactions_today: events since midnight UTC against events in the
+      same span yesterday (midnight to this time minus 24h), so a morning is
+      not compared with a whole day.
+    - active_alerts: open now against open 7 days ago, reconstructed from
+      each alert's created_at and resolved_at.
+
+    A trend is left out when its earlier window predates the first recorded
+    event (nothing was being recorded then, so a comparison would be against
+    an empty system), or when the alert history cannot be reconstructed.
+
+    total_skus, items_low_stock and total_inventory_value get no trend: the
+    database keeps only their current values (no stock or valuation
+    snapshots, and no record of when an item was deactivated or a reorder
+    level changed), so any earlier figure would be invented.
+    """
+    trends: list[KpiTrend] = []
+    first_event = await event_repo.get_first_event_at(actor_id=actor_id)
+
+    prev_start = today_start - timedelta(days=1)
+    prev_end = now - timedelta(days=1)
+    if first_event is not None and first_event < prev_start:
+        previous = await event_repo.get_transactions_count_between(prev_start, prev_end, actor_id=actor_id)
+        trends.append(KpiTrend(
+            key="transactions_today", current=txn_today, previous=previous,
+            window="same_time_yesterday", label="vs same time yesterday",
+            previous_start=prev_start, previous_end=prev_end,
+        ))
+
+    week_ago = now - timedelta(days=7)
+    if first_event is not None and first_event < week_ago:
+        previous = await alert_repo.count_active_at(week_ago, owner_id=owner_id)
+        if previous is not None:
+            trends.append(KpiTrend(
+                key="active_alerts", current=active_alerts, previous=previous,
+                window="7_days_ago", label="vs 7 days ago",
+                previous_start=week_ago, previous_end=week_ago,
+            ))
+    return trends
