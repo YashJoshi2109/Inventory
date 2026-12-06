@@ -144,6 +144,27 @@ describe("hysteresis", () => {
   });
 });
 
+describe("bounded memory and release (review findings 9, 10)", () => {
+  it("forgets a lost tag after two more dwells of silence; a returning tag appears again", () => {
+    const e = engine({ lostAfterSeconds: 9 });
+    const quiet = run(e, [{ [epc(1)]: { 1: [-45, 8] } }, ...Array(4).fill({})]);
+    expect(kinds(quiet.out)).toEqual(["appeared", "lost"]);
+    expect(e.stats().tagsTracked).toBe(1);
+    const later = run(e, Array(7).fill({}), quiet.end);
+    expect(later.out).toEqual([]);
+    expect(e.stats().tagsTracked).toBe(0);
+    expect(kinds(run(e, [{ [epc(1)]: { 1: [-45, 8] } }], later.end).out)).toEqual(["appeared"]);
+  });
+
+  it("release reports every present tag lost and forgets them all", () => {
+    const e = engine();
+    run(e, [{ [epc(1)]: { 1: [-45, 8] }, [epc(2)]: { 2: [-45, 8] } }]);
+    const out = e.release(T0 + 4000);
+    expect(out.map((o) => [o.kind, o.epc, o.zone, o.avgRssiDbm])).toEqual([["lost", epc(1), "", null], ["lost", epc(2), "", null]]);
+    expect(e.stats().tagsTracked).toBe(0);
+  });
+});
+
 describe("volume: one hour, sixty tags", () => {
   it("writes only state changes, bounded, while every read is counted", () => {
     // A seeded generator: reproducible, and no Math.random in a test of a pure engine.

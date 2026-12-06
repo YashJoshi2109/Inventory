@@ -406,10 +406,39 @@ export class WindowEngine {
         });
         st.zone = null; st.candidate = null; st.candidateWindows = 0;
       }
+      // A tag already reported lost and silent for another full dwell is
+      // forgotten, so a reader that has seen thousands of passing tags does not
+      // hold them all forever. If it comes back it appears again, exactly as it
+      // would had it been remembered.
+      if (st.zone === null && nowMs - st.lastSeenMs > FORGET_AFTER_DWELLS * lostMs) this.tags.delete(epc);
     }
     return out;
   }
+
+  /**
+   * Stop tracking every tag, honestly: each present tag gets a `lost`
+   * observation stamped now. Used when the antenna map or tuning changes and
+   * this engine is replaced, so the ledger never shows a tag in a zone the new
+   * map may no longer have, and the new engine's `appeared` rows follow a
+   * `lost` rather than contradicting a stale placement.
+   */
+  release(nowMs: number): Observation[] {
+    const out: Observation[] = [];
+    for (const [epc, st] of this.tags) {
+      if (st.zone === null) continue;
+      out.push({
+        kind: "lost", epc, zone: "", points: 0, confidence: 0, readCount: 0, avgRssiDbm: null,
+        label: st.label, readerId: st.readerId, windowStartMs: this.windowStartMs, windowEndMs: nowMs,
+      });
+    }
+    this.tags.clear();
+    this.buffer = new Map();
+    return out;
+  }
 }
+
+/** Dwells of silence, after the lost one, before a tag is forgotten. */
+export const FORGET_AFTER_DWELLS = 2;
 
 /** ISO-8601 UTC to the second, the contract's timestamp format. */
 export function isoUtc(ms: number): string {
