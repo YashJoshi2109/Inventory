@@ -87,6 +87,8 @@ export function canonicalLocationCode(raw: string): string {
 export interface LocationCatalog {
   locations: Record<string, string>;
   aliases: Record<string, string>;
+  /** The cloud app's own device id: the one device whose stock rows count (core/stock.ts). */
+  cloud_device_id?: string;
 }
 
 /**

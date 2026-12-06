@@ -332,7 +332,10 @@ export class CloudSync implements CloudChannel {
       try {
         const cat = await this.call("/ledger/locations", { token: state.token });
         if (cat && typeof cat.locations === "object" && cat.locations) {
-          this.save({ catalog: { locations: cat.locations, aliases: cat.aliases ?? {} } });
+          this.save({ catalog: {
+            locations: cat.locations, aliases: cat.aliases ?? {},
+            ...(typeof cat.cloud_device_id === "string" ? { cloud_device_id: cat.cloud_device_id } : {}),
+          } });
         }
       } catch (e) {
         if (e instanceof RelayError && e.status === 401) throw e;

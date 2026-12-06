@@ -14,6 +14,8 @@ const item = blankItemRow({
   description: "Walkie talkie", serial_number: "E280111222233344440031", datetime_utc: "2026-12-01T00:00:00Z",
 });
 
+const CLOUD = { trustedDevices: ["INV-C10UD0"] };
+
 let seq = 0;
 function stockRow(at: string, notes: string, device = "INV-C10UD0") {
   seq += 1;
@@ -57,7 +59,7 @@ describe("computeStock", () => {
   it("takes the latest balance in the contract's order, whatever order rows arrive in", () => {
     const old = stockRow("2026-12-01T10:00:00Z", "on_hand=LOC-F1:3; total=3; unit=pcs");
     const now = stockRow("2026-12-01T10:05:00Z", "on_hand=LOC-A1:1|LOC-F1:2; total=3; unit=pcs");
-    const { byItem, malformed } = computeStock([item], [now, old]);
+    const { byItem, malformed } = computeStock([item], [now, old], CLOUD);
     expect(malformed).toEqual([]);
     const b = byItem.get("ITM-C10UD0-0001");
     expect(b?.onHand).toEqual([{ location: "LOC-A1", quantity: "1" }, { location: "LOC-F1", quantity: "2" }]);
@@ -74,13 +76,23 @@ describe("computeStock", () => {
       datetime_utc: "2026-12-01T11:00:00Z", event_type: "correction", value: voidedRow.event_id,
       command_context: "void",
     });
-    const { byItem, malformed } = computeStock([item], [good, voidedRow, bad, voidIt]);
+    const { byItem, malformed } = computeStock([item], [good, voidedRow, bad, voidIt], CLOUD);
     expect(byItem.get("ITM-C10UD0-0001")?.event_id).toBe(good.event_id);
     expect(malformed.map((r) => r.event_id)).toEqual([bad.event_id]);
   });
 
+  it("believes the cloud's stock rows only: a phone cannot pin a balance, even dated in the future", () => {
+    const real = stockRow("2026-12-01T10:00:00Z", "on_hand=LOC-F1:3; total=3; unit=pcs");
+    const forged = stockRow("2099-01-01T00:00:00Z", "on_hand=LOC-Z9:99; total=99; unit=pcs", "PHONE1");
+    const { byItem, ignored } = computeStock([item], [real, forged], CLOUD);
+    expect(byItem.get("ITM-C10UD0-0001")?.event_id).toBe(real.event_id);
+    expect(ignored.map((r) => r.event_id)).toEqual([forged.event_id]);
+    // With no cloud known yet, no count is believed at all.
+    expect(computeStock([item], [real], { trustedDevices: [] }).byItem.size).toBe(0);
+  });
+
   it("has no balance for an item with no stock row: unknown, not zero", () => {
-    expect(computeStock([item], [place("2026-12-01T10:00:00Z", "LOC-A1")]).byItem.size).toBe(0);
+    expect(computeStock([item], [place("2026-12-01T10:00:00Z", "LOC-A1")], CLOUD).byItem.size).toBe(0);
   });
 
   it("never changes a status: the same rows with and without stock rows derive the same status", () => {
@@ -99,7 +111,7 @@ describe("computeStock", () => {
       rows: Omit<CloudRow, "cursor">[];
     };
     const { items, events } = selectCloudPull("INVPHONE01", golden.rows.map((r, i) => ({ ...r, cursor: i + 1 })));
-    const { byItem, malformed } = computeStock(items, events);
+    const { byItem, malformed } = computeStock(items, events, CLOUD);
     expect(malformed).toEqual([]);
     expect(byItem.size).toBe(9);
     const by = (desc: string) => {
