@@ -98,6 +98,42 @@
         { "A02A061028A202123A020030": { "3": [-44, 9] } },
         {}, {}
       ]
+    },
+    {
+      "name": "confidence-exact-tie",
+      "windows": [
+        { "A02A061028A202123A020040": { "1": [-79, 10] } }
+      ]
+    },
+    {
+      "name": "unaligned-clock-move-and-lost",
+      "start_offset_s": 0.37,
+      "end_s": 75,
+      "tuning": { "lost_s": 20 },
+      "reads": [
+        { "at": 0.10, "epc": "A02A061028A202123A020050", "antenna": "1", "rssi": -47, "count": 4 },
+        { "at": 1.90, "epc": "A02A061028A202123A020050", "antenna": "1", "rssi": -49, "count": 3 },
+        { "at": 2.95, "epc": "A02A061028A202123A020050", "antenna": "1", "rssi": -48, "count": 2 },
+        { "at": 3.05, "epc": "A02A061028A202123A020050", "antenna": "2", "rssi": -44, "count": 6 },
+        { "at": 5.40, "epc": "A02A061028A202123A020050", "antenna": "2", "rssi": -45, "count": 6 },
+        { "at": 7.80, "epc": "A02A061028A202123A020050", "antenna": "2", "rssi": -43, "count": 6 },
+        { "at": 9.10, "epc": "A02A061028A202123A020050", "antenna": "2", "rssi": -44, "count": 6 },
+        { "at": 11.99, "epc": "A02A061028A202123A020050", "antenna": "2", "rssi": -46, "count": 5 },
+        { "at": 12.01, "epc": "A02A061028A202123A020051", "antenna": "4", "rssi": -55, "count": 3 },
+        { "at": 14.50, "epc": "A02A061028A202123A020051", "antenna": "4", "rssi": -57, "count": 3 }
+      ]
+    },
+    {
+      "name": "unaligned-clock-reads-on-boundaries",
+      "start_offset_s": 0.999,
+      "end_s": 20,
+      "reads": [
+        { "at": 0.0, "epc": "A02A061028A202123A020060", "antenna": "3", "rssi": -50, "count": 5 },
+        { "at": 3.0, "epc": "A02A061028A202123A020060", "antenna": "1", "rssi": -40, "count": 9 },
+        { "at": 6.0, "epc": "A02A061028A202123A020060", "antenna": "1", "rssi": -40, "count": 9 },
+        { "at": 8.999, "epc": "A02A061028A202123A020060", "antenna": "1", "rssi": -40, "count": 9 },
+        { "at": 9.0, "epc": "A02A061028A202123A020060", "antenna": "1", "rssi": -40, "count": 9 }
+      ]
     }
   ]
 }

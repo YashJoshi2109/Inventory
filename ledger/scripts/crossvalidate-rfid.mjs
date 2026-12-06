@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { WindowEngine, isoUtc } from "../core/rfid.ts";
+import { WindowEngine, formatFixed, isoUtc } from "../core/rfid.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCENARIOS = resolve(HERE, "..", "fixtures", "rfid", "scenarios.json");
@@ -28,10 +28,15 @@ if (py.status !== 0) {
 const theirs = JSON.parse(py.stdout);
 const spec = JSON.parse(readFileSync(SCENARIOS, "utf8"));
 
-function ours(scenario) {
+function engineFor(scenario, startMs) {
   const tuning = Object.fromEntries(Object.entries(scenario.tuning ?? {}).map(([k, v]) => [TUNING_NAMES[k], v]));
+  return new WindowEngine({ tuning, antennaMap: spec.zones, startMs });
+}
+
+/** One entry per 3 s window, flushed at t0 + 3 s * n: the reference tests' run_windows. */
+function runWindows(scenario) {
   const t0 = spec.t0_s * 1000;
-  const engine = new WindowEngine({ tuning, antennaMap: spec.zones, startMs: t0 });
+  const engine = engineFor(scenario, t0);
   const out = [];
   let t = t0;
   for (const window of scenario.windows) {
@@ -43,10 +48,32 @@ function ours(scenario) {
     t += WINDOW_MS;
     out.push(...engine.flush(t));
   }
-  return out.map((o) => ({
+  return out;
+}
+
+/** Timestamped reads on a clock that starts off any whole second. */
+function runReads(scenario) {
+  // Milliseconds, rounded once: the offsets are written to the millisecond.
+  const start = Math.round((spec.t0_s + scenario.start_offset_s) * 1000);
+  const engine = engineFor(scenario, start);
+  const out = [];
+  let boundary = start + WINDOW_MS;
+  for (const r of [...scenario.reads].sort((a, b) => a.at - b.at)) {
+    const at = start + Math.round(r.at * 1000);
+    while (at >= boundary) { out.push(...engine.flush(boundary)); boundary += WINDOW_MS; }
+    engine.add({ epc: r.epc, label: String(r.antenna), rssiDbm: r.rssi, count: r.count ?? 1, readerId: "xval" });
+  }
+  const end = start + Math.round(scenario.end_s * 1000);
+  while (boundary <= end) { out.push(...engine.flush(boundary)); boundary += WINDOW_MS; }
+  return out;
+}
+
+function ours(scenario) {
+  const decided = scenario.reads ? runReads(scenario) : runWindows(scenario);
+  return decided.map((o) => ({
     kind: o.kind, epc: o.epc, zone: o.zone, label: o.label, read_count: o.readCount,
-    avg_rssi_dbm: o.avgRssiDbm === null ? null : Math.round(o.avgRssiDbm * 10) / 10,
-    confidence: Math.round(o.confidence * 100) / 100,
+    avg_rssi_dbm: o.avgRssiDbm === null ? null : formatFixed(o.avgRssiDbm, 1),
+    confidence: formatFixed(o.confidence, 2),
     window_start_utc: isoUtc(o.windowStartMs), window_end_utc: isoUtc(o.windowEndMs),
   }));
 }
