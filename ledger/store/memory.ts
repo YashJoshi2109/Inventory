@@ -12,7 +12,7 @@ import { formatEventId, normalizeEventRow, normalizeItemRow } from "../core/norm
 import {
   PROGRAM_VERSION, SCHEMA_VERSION, STATUS_ALGORITHM_VERSION,
 } from "../core/versions.ts";
-import type { ImportOutcome, LedgerStore, NewEvent, NewItem, StoreMeta } from "./types.ts";
+import type { Delivery, ImportOutcome, LedgerStore, NewEvent, NewItem, StoreMeta } from "./types.ts";
 
 export interface MemoryStoreOptions {
   deviceId: string;
@@ -71,24 +71,36 @@ export class MemoryLedgerStore implements LedgerStore {
     return row;
   }
 
-  async appendEvent(input: NewEvent): Promise<EventRow> {
+  async appendEvent(input: NewEvent, delivery?: Delivery): Promise<EventRow> {
     const seq = this.nextSeq(this.events, this.deviceId);
     const row = normalizeEventRow(blankEventRow({
       ...input,
       event_id: formatEventId(this.deviceId, seq),
       device_id: this.deviceId,
       seq: String(seq),
-      datetime_utc: this.now(),
+      datetime_utc: input.datetime_utc || this.now(),
     }));
     this.events.push(row);
+    if (delivery) await this.markDelivered(delivery);
     return row;
   }
 
-  async appendEvents(inputs: readonly NewEvent[]): Promise<EventRow[]> {
+  async appendEvents(inputs: readonly NewEvent[], delivery?: Delivery): Promise<EventRow[]> {
     const out: EventRow[] = [];
     for (const input of inputs) out.push(await this.appendEvent(input));
+    if (delivery) await this.markDelivered(delivery);
     return out;
   }
+
+  async appendItemWithEvents(item: NewItem, events: readonly NewEvent[]): Promise<{ item: ItemRow; events: EventRow[] }> {
+    return { item: await this.appendItem(item), events: await this.appendEvents(events) };
+  }
+
+  private readonly deliveries = new Map<string, number>();
+  async markDelivered(d: Delivery): Promise<void> {
+    this.deliveries.set(d.channel, Math.max(this.deliveries.get(d.channel) ?? 0, d.id));
+  }
+  async delivered(channel: string): Promise<number> { return this.deliveries.get(channel) ?? 0; }
 
   async importRows(rows: { items?: ItemRow[]; events?: EventRow[] }): Promise<ImportOutcome> {
     const out: ImportOutcome = {

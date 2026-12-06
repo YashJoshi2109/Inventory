@@ -15,10 +15,12 @@ import { blankEventRow, blankItemRow, type EventRow, type ItemRow } from "../cor
 import { eventFingerprint } from "../core/merge.ts";
 import { formatEventId, normalizeEventRow, normalizeItemRow } from "../core/normalize.ts";
 import { PROGRAM_VERSION, SCHEMA_VERSION, STATUS_ALGORITHM_VERSION } from "../core/versions.ts";
-import type { ImportOutcome, LedgerStore, NewEvent, NewItem, StoreMeta } from "./types.ts";
+import type { Delivery, ImportOutcome, LedgerStore, NewEvent, NewItem, StoreMeta } from "./types.ts";
 
 interface ItemRecord { event_id: string; owner: string; seqNum: number; row: ItemRow }
 interface EventRecord { event_id: string; owner: string; seqNum: number; row: EventRow }
+/** The highest id delivered from an at-least-once channel (see Delivery). */
+interface DeliveryRecord { channel: string; id: number }
 
 /** Split an event_id into its owning prefix and numeric tail, or null. */
 function splitId(eventId: string): { owner: string; seqNum: number } | null {
@@ -32,12 +34,19 @@ function splitId(eventId: string): { owner: string; seqNum: number } | null {
 class LedgerDatabase extends Dexie {
   items!: Table<ItemRecord, string>;
   events!: Table<EventRecord, string>;
+  deliveries!: Table<DeliveryRecord, string>;
 
   constructor(name: string) {
     super(name);
     this.version(1).stores({
       items: "event_id, [owner+seqNum]",
       events: "event_id, [owner+seqNum]",
+    });
+    // Version 2 adds a table and changes no existing one; rows are untouched.
+    this.version(2).stores({
+      items: "event_id, [owner+seqNum]",
+      events: "event_id, [owner+seqNum]",
+      deliveries: "channel",
     });
   }
 }
@@ -95,51 +104,72 @@ export class DexieLedgerStore implements LedgerStore {
     return (last?.seqNum ?? 0) + 1;
   }
 
-  async appendItem(input: NewItem): Promise<ItemRow> {
+  /** Inside a transaction that includes the items table. */
+  private async addItemRow(input: NewItem, stamp: string): Promise<ItemRow> {
     const owner = `${this.deviceId}-I`;
-    const stamp = this.now();
-    return this.db.transaction("rw", this.db.items, async () => {
-      const seq = await this.peekNextSeq("items", owner);
-      const row = normalizeItemRow(blankItemRow({
-        ...input, event_id: formatEventId(owner, seq), datetime_utc: stamp,
-      }));
-      await this.db.items.add({ event_id: row.event_id, owner, seqNum: seq, row });
-      return row;
-    });
+    const seq = await this.peekNextSeq("items", owner);
+    const row = normalizeItemRow(blankItemRow({
+      ...input, event_id: formatEventId(owner, seq), datetime_utc: stamp,
+    }));
+    await this.db.items.add({ event_id: row.event_id, owner, seqNum: seq, row });
+    return row;
   }
 
-  async appendEvent(input: NewEvent): Promise<EventRow> {
-    const owner = this.deviceId;
-    const stamp = this.now();
-    return this.db.transaction("rw", this.db.events, async () => {
-      const seq = await this.peekNextSeq("events", owner);
-      const row = normalizeEventRow(blankEventRow({
-        ...input,
-        event_id: formatEventId(owner, seq),
-        device_id: owner,
-        seq: String(seq),
-        datetime_utc: stamp,
-      }));
-      await this.db.events.add({ event_id: row.event_id, owner, seqNum: seq, row });
-      return row;
-    });
-  }
-
-  async appendEvents(inputs: readonly NewEvent[]): Promise<EventRow[]> {
+  /** Inside a transaction that includes the events table. */
+  private async addEventRows(inputs: readonly NewEvent[], stamp: string): Promise<EventRow[]> {
     if (!inputs.length) return [];
     const owner = this.deviceId;
+    const first = await this.peekNextSeq("events", owner);
+    const records = inputs.map((input, i) => {
+      const seq = first + i;
+      const row = normalizeEventRow(blankEventRow({
+        ...input, event_id: formatEventId(owner, seq), device_id: owner, seq: String(seq),
+        datetime_utc: input.datetime_utc || stamp,
+      }));
+      return { event_id: row.event_id, owner, seqNum: seq, row };
+    });
+    await this.db.events.bulkAdd(records);
+    return records.map((r) => r.row);
+  }
+
+  /** Inside a transaction that includes the deliveries table. */
+  private async recordDelivery(d: Delivery): Promise<void> {
+    const held = await this.db.deliveries.get(d.channel);
+    if (!held || held.id < d.id) await this.db.deliveries.put({ channel: d.channel, id: d.id });
+  }
+
+  async appendItem(input: NewItem): Promise<ItemRow> {
     const stamp = this.now();
-    return this.db.transaction("rw", this.db.events, async () => {
-      const first = await this.peekNextSeq("events", owner);
-      const records = inputs.map((input, i) => {
-        const seq = first + i;
-        const row = normalizeEventRow(blankEventRow({
-          ...input, event_id: formatEventId(owner, seq), device_id: owner, seq: String(seq), datetime_utc: stamp,
-        }));
-        return { event_id: row.event_id, owner, seqNum: seq, row };
-      });
-      await this.db.events.bulkAdd(records);
-      return records.map((r) => r.row);
+    return this.db.transaction("rw", this.db.items, () => this.addItemRow(input, stamp));
+  }
+
+  async appendItemWithEvents(item: NewItem, events: readonly NewEvent[]): Promise<{ item: ItemRow; events: EventRow[] }> {
+    const stamp = this.now();
+    return this.db.transaction("rw", this.db.items, this.db.events, async () => ({
+      item: await this.addItemRow(item, stamp),
+      events: await this.addEventRows(events, stamp),
+    }));
+  }
+
+  async markDelivered(delivery: Delivery): Promise<void> {
+    await this.db.transaction("rw", this.db.deliveries, () => this.recordDelivery(delivery));
+  }
+
+  async delivered(channel: string): Promise<number> {
+    return (await this.db.deliveries.get(channel))?.id ?? 0;
+  }
+
+  async appendEvent(input: NewEvent, delivery?: Delivery): Promise<EventRow> {
+    const [row] = await this.appendEvents([input], delivery);
+    return row;
+  }
+
+  async appendEvents(inputs: readonly NewEvent[], delivery?: Delivery): Promise<EventRow[]> {
+    const stamp = this.now();
+    return this.db.transaction("rw", this.db.events, this.db.deliveries, async () => {
+      const rows = await this.addEventRows(inputs, stamp);
+      if (delivery) await this.recordDelivery(delivery);
+      return rows;
     });
   }
 
@@ -192,9 +222,10 @@ export class DexieLedgerStore implements LedgerStore {
   }
 
   async clear(): Promise<void> {
-    await this.db.transaction("rw", this.db.items, this.db.events, async () => {
+    await this.db.transaction("rw", this.db.items, this.db.events, this.db.deliveries, async () => {
       await this.db.items.clear();
       await this.db.events.clear();
+      await this.db.deliveries.clear();
     });
   }
 }

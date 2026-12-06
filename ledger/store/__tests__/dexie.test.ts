@@ -96,3 +96,30 @@ describe("DexieLedgerStore durability", () => {
     await store.close();
   });
 });
+
+describe("DexieLedgerStore transactions (review findings 8 and 11)", () => {
+  it("an item row and its command row land together or not at all", async () => {
+    const store = new DexieLedgerStore({ deviceId: "INV01", now: clock(), databaseName: `atomic_${dbCounter++}` });
+    const events = (store as unknown as { db: { events: { bulkAdd: (...a: unknown[]) => Promise<unknown> } } }).db.events;
+    const real = events.bulkAdd.bind(events);
+    events.bulkAdd = () => Promise.reject(new Error("disk full"));
+    await expect(store.appendItemWithEvents(
+      { item_id: "ITM-X-0001", action: "retire", description: "Scope", user: "admin" },
+      [{ event_type: "command", value: "ITM-X-0001", command_context: "retire" }],
+    )).rejects.toThrow(/disk full/);
+    expect(await store.getItems()).toEqual([]);
+    events.bulkAdd = real;
+    await store.close();
+  });
+
+  it("a failed write records no delivery, so the input is offered again", async () => {
+    const store = new DexieLedgerStore({ deviceId: "INV01", now: clock(), databaseName: `delivery_${dbCounter++}` });
+    const events = (store as unknown as { db: { events: { bulkAdd: (...a: unknown[]) => Promise<unknown> } } }).db.events;
+    const real = events.bulkAdd.bind(events);
+    events.bulkAdd = () => Promise.reject(new Error("disk full"));
+    await expect(store.appendEvents([{ event_type: "observation", value: "E1" }], { channel: "outbox", id: 3 })).rejects.toThrow();
+    expect(await store.delivered("outbox")).toBe(0);
+    events.bulkAdd = real;
+    await store.close();
+  });
+});
