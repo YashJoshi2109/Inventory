@@ -257,7 +257,7 @@ describe("CloudController", () => {
     const p = phone(relay);
     await d.service.connectCloud("ana", "pw", "Bench PC");
     await p.service.connectCloud("ana", "pw", "Phone");
-    await d.service.addItem({ description: "NMC 21700 Cell", gtin: GTIN });
+    const cell = await d.service.addItem({ description: "NMC 21700 Cell", gtin: GTIN });
     await d.service.syncCloud();
     await p.service.syncCloud();
 
@@ -271,7 +271,7 @@ describe("CloudController", () => {
 
     for (const s of [d.service, p.service]) {
       const q = await s.getConflictQueue();
-      expect(q.map((c) => c.item_id)).toContain("ITM-0001");
+      expect(q.map((c) => c.item_id)).toContain(cell.item_id);
     }
   });
 

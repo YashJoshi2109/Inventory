@@ -7,6 +7,7 @@
 import type { EventRow, ItemRow } from "../core/schema.ts";
 import type { CommandVerb, LocationCatalog } from "../core/locations.ts";
 import type { Conflict, StatusRow } from "../core/status.ts";
+import type { CountSummary } from "../core/cycleCount.ts";
 import { COMMAND_IDLE_SECONDS, LAB_LOCATIONS } from "../core/locations.ts";
 
 /**
@@ -19,6 +20,13 @@ export type { Conflict, ConflictKind, StatusRow, StatusSource, Confidence } from
 export type { PinVerdict, PinVerifier } from "./pin.ts";
 export type { StoreMeta } from "../store/types.ts";
 export type { CommandVerb, LocationCatalog } from "../core/locations.ts";
+export type { CountSummary } from "../core/cycleCount.ts";
+export type { FieldError, ItemDraft, ItemField, RelabelPlan } from "../core/items.ts";
+export type { CorrectionMark, HistoryEntry, ItemHistory, MovementSummary, TagPosition } from "../core/history.ts";
+export type { BatchProblem, EventFields, HandheldFields, RawRfidRow } from "../core/rfidImport.ts";
+export type { AntennaMap, LiveTag, RfidTuning } from "../core/rfid.ts";
+import type { EventFields, HandheldFields, RawRfidRow } from "../core/rfidImport.ts";
+import type { LiveTag, RfidTuning } from "../core/rfid.ts";
 
 export interface LedgerConfig {
   /** Location code -> human label. Printed as shelf barcode labels. */
@@ -69,6 +77,12 @@ export type ScanOutcome =
   | { result: "mode"; command: CommandVerb; location: string; locationLabel: string; expiresAtMs: number | null }
   /** CMD-CYCLE-COUNT without a place. The sheet says scan the place first. */
   | { result: "needs-location"; command: CommandVerb; message: string }
+  /**
+   * CMD-DONE during a count. Nothing is written yet: the person sees what will
+   * be marked missing and either commits (LedgerService.commitCount) or keeps
+   * counting.
+   */
+  | { result: "count-summary"; summary: CountSummary }
   | {
       result: "logged";
       event: EventRow;
@@ -310,4 +324,106 @@ export interface CloudChannel {
   readonly selfScheduled?: boolean;
   /** Rows the channel already holds that the store may lack. No network. */
   takeIn?(importRows: ImportRows): Promise<{ itemsAdded: number; eventsAdded: number; collisions: string[] }>;
+}
+
+// -- RFID ------------------------------------------------------------------------
+
+/** Where antennas sit and how the pipeline is tuned. Changing either is admin-gated (manual section 4). */
+export interface RfidSettings {
+  antennaMap: Record<string, string>;
+  tuning: RfidTuning;
+}
+
+/**
+ * Where this device keeps its RFID settings: config.ini on the desktop (the
+ * main process re-checks the PIN), the browser's own storage elsewhere.
+ */
+export interface RfidSettingsStore {
+  load(): Promise<RfidSettings>;
+  save(settings: RfidSettings, pin: string): Promise<void>;
+}
+
+/**
+ * The raw RFID tier (manual section 2.4): every read, kept on this device for
+ * research and replay, never merged into the event log and never synced.
+ * data/raw_rfid/<device>_<YYYYMMDD>.csv on the desktop; IndexedDB in a browser.
+ */
+export interface RawArchive {
+  /** Where the rows go, in words, for the UI. */
+  readonly where: string;
+  append(rows: readonly RawRfidRow[]): Promise<void>;
+  count(): Promise<number>;
+}
+
+/** One live input source as the desktop main process sees it. */
+export interface ReaderSource {
+  kind: "push" | "llrp";
+  /** The reader id, or for LLRP the host. */
+  id: string;
+  /** "off" when not configured; "online" only when input is actually arriving or the reader is connected. */
+  state: "off" | "connecting" | "online" | "offline";
+  reason: string;
+  lastReadUtc: string | null;
+  reads: number;
+}
+
+/** The live reader picture. In-memory, never written to the ledger. */
+export interface ReaderStatus {
+  /** True only while some source is delivering input. Drives READER OFFLINE. */
+  live: boolean;
+  sources: ReaderSource[];
+  tags: LiveTag[];
+  readsLastMinute: number;
+  windowsClosed: number;
+  readsSeen: number;
+  tagsPresent: number;
+  unmappedAntennas: string[];
+  /** Rows waiting for this page to write them. */
+  pending: number;
+  /** Reads refused at the push endpoint (bad key, bad body, over the limit). */
+  refused: number;
+  rawArchive: { where: string; rows: number };
+  push: { enabled: boolean; url: string };
+  llrp: { host: string; port: number };
+  checkedAtUtc: string;
+}
+
+/** A unit of live input the page turns into ledger rows. `id` orders and acknowledges. */
+export type ReaderInput =
+  | { id: number; kind: "observation"; fields: EventFields }
+  | { id: number; kind: "scan"; value: string; handheld: HandheldFields };
+
+/** What may be changed about live input; every change is PIN-checked by the main process. */
+export interface ReaderConfigChange {
+  pushEnabled?: boolean;
+  llrpHost?: string;
+  llrpPort?: number;
+}
+
+/**
+ * Where the PIN is checked by another process (the desktop's main process):
+ * a correct PIN opens a session there, and its token is what the service
+ * passes for later admin calls made while unlocked.
+ */
+export interface AdminSessionIssuer {
+  open(pin: string): Promise<string>;
+  close(): Promise<void>;
+}
+
+/** Item photos, kept on the device that took them (store/photos.ts). */
+export interface PhotoStore {
+  put(itemId: string, blob: Blob, takenUtc: string): Promise<void>;
+  get(itemId: string): Promise<Blob | null>;
+}
+
+/** The desktop main process's live reader input (desktop/src/reader/hub.ts). Absent elsewhere. */
+export interface ReaderChannel {
+  status(): Promise<ReaderStatus>;
+  /** Input not yet acknowledged, oldest first. */
+  take(): Promise<ReaderInput[]>;
+  /** Everything up to and including this id has been written to the ledger. */
+  ack(throughId: number): Promise<void>;
+  configure(change: ReaderConfigChange, pin: string): Promise<ReaderStatus>;
+  /** The per-install key a handheld bridge sends; shown only to an admin. */
+  pushKey(pin: string): Promise<string>;
 }

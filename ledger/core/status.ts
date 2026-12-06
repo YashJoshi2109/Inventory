@@ -36,7 +36,9 @@
  *   - `count` (this program's cycle-count scan) reads as a placement at the
  *     counted place, which is what the reference writes for the same scan;
  *   - a sub-threshold RFID observation that is an item's only event leaves it
- *     "never seen" (the reference raises KeyError there).
+ *     "never seen" (the reference raises KeyError there);
+ *   - a cycle count's `missing` verdict is a `command` row (core/cycleCount.ts),
+ *     because the reference's own `count` event type is not in the contract.
  *
  * Complexity is one sort plus one linear pass with Map lookups.
  */
@@ -45,6 +47,7 @@ import { normalizeEventRow, parseTimestamp, sortEvents } from "./normalize.ts";
 import { buildRegistry } from "./registry.ts";
 import { buildCorrections, type CorrectionWarning } from "./corrections.ts";
 import { STATUS_ALGORITHM_VERSION } from "./versions.ts";
+import { MISSING_COMMAND } from "./cycleCount.ts";
 
 export interface StatusConfig {
   /** Opposing cross-device events within this many seconds become a conflict. */
@@ -135,8 +138,11 @@ const CONTROL_TYPES = new Set(["location", "command", "correction", "confirmatio
  * event_type=serial, and a swallowed row is an item that quietly stops being
  * tracked.
  */
-function bearsItem(eventType: string): boolean {
+function bearsItem(eventType: string, command: string): boolean {
   if (IDENTIFIER_TYPES.has(eventType)) return true;
+  // A cycle count's verdict on an item it did not find (core/cycleCount.ts):
+  // a command row whose value is the item_id.
+  if (eventType === "command" && command === MISSING_COMMAND) return true;
   if (CONTROL_TYPES.has(eventType)) return false;
   return eventType !== "";
 }
@@ -224,9 +230,9 @@ export function computeStatus(input: StatusInput): StatusResult {
   for (let idx = 0; idx < ordered.length; idx++) {
     const raw = ordered[idx];
     const et = raw.event_type;
-    if (!bearsItem(et)) continue;
+    if (!bearsItem(et, raw.command_context)) continue;
     if (corrections.voided.has(raw.event_id)) continue;
-    if (!IDENTIFIER_TYPES.has(et)) nonContractTypes.add(et);
+    if (!IDENTIFIER_TYPES.has(et) && !CONTROL_TYPES.has(et)) nonContractTypes.add(et);
 
     if (!Number.isFinite(parseTimestamp(raw.datetime_utc))) { malformed.push(raw); continue; }
 

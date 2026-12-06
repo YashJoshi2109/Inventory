@@ -1,0 +1,6 @@
+event_id,item_id,action,description,category,gtin,serial_number,epc,user,datetime_utc
+INV01-I-000001,ITM-INV01-0001,add,Oscilloscope,Test and measurement,,T-0010,,yash,2026-12-01T09:00:00Z
+INV01-I-000002,ITM-INV01-0001,retire,Oscilloscope,Test and measurement,,T-0010,,admin,2026-12-02T09:00:00Z
+INV01-I-000003,ITM-INV01-0001,revise,Oscilloscope (repaired),Test and measurement,,T-0010,,admin,2026-12-03T09:00:00Z
+INV01-I-000004,ITM-INV01-0002,add,Hand truck,Furniture,,T-0011,,yash,2026-12-01T09:00:01Z
+INV01-I-000005,ITM-INV01-0002,retire,Hand truck,Furniture,,T-0011,,admin,2026-12-02T09:00:01Z

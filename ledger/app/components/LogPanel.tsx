@@ -3,14 +3,18 @@ import { ClipboardList, Search } from "lucide-react";
 import {
   Badge, Card, EmptyState, Input, Page, PageHeader, TBody, TD, TH, THead, TR, Table,
 } from "@sear/ui";
-import type { EventRow } from "../../service/types.ts";
+import type { CorrectionMark, EventRow } from "../../service/types.ts";
 
 /**
  * The raw event log, newest first. View-only: the ledger is append-only, so
  * there is deliberately nothing here that edits a row. The filter narrows what
  * is shown and nothing else.
  */
-export function LogPanel({ events }: { events: EventRow[] }) {
+export function LogPanel({ events, marks }: {
+  events: EventRow[];
+  /** Rows a correction voided or amended: shown struck through, never hidden (manual section 4). */
+  marks: Record<string, CorrectionMark>;
+}) {
   const [q, setQ] = useState("");
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -54,18 +58,35 @@ export function LogPanel({ events }: { events: EventRow[] }) {
             <TH>location</TH><TH>command</TH><TH>user</TH><TH>notes</TH>
           </THead>
           <TBody>
-            {rows.map((r) => (
-              <TR key={r.event_id}>
-                <TD label="event_id" mono>{r.event_id}</TD>
-                <TD label="time (UTC)" mono>{r.datetime_utc}</TD>
-                <TD label="type"><Badge variant="default">{r.event_type}</Badge></TD>
-                <TD label="value" mono>{r.value}</TD>
-                <TD label="location" mono>{r.location_context}</TD>
-                <TD label="command">{r.command_context}</TD>
-                <TD label="user">{r.user}</TD>
-                <TD label="notes" className="text-xs">{r.notes}</TD>
-              </TR>
-            ))}
+            {rows.map((r) => {
+              const mark = marks[r.event_id];
+              const strike = mark?.verb === "void" ? { textDecoration: "line-through", color: "var(--text-secondary)" } : undefined;
+              return (
+                <TR key={r.event_id} data-corrected={mark ? mark.verb : undefined}>
+                  <TD label="event_id" mono><span style={strike}>{r.event_id}</span></TD>
+                  <TD label="time (UTC)" mono><span style={strike}>{r.datetime_utc}</span></TD>
+                  <TD label="type"><Badge variant="default">{r.event_type}</Badge></TD>
+                  <TD label="value" mono><span style={strike}>{r.value}</span></TD>
+                  <TD label="location" mono>
+                    <span style={mark ? { textDecoration: "line-through", color: "var(--text-secondary)" } : undefined}>{r.location_context}</span>
+                    {mark?.verb === "amend" && <span className="block">{mark.location || "(no place)"}</span>}
+                  </TD>
+                  <TD label="command"><span style={strike}>{r.command_context}</span></TD>
+                  <TD label="user">{r.user}</TD>
+                  <TD label="notes" className="text-xs">
+                    {mark && (
+                      <span className="block mb-1">
+                        <Badge variant="warning">corrected</Badge>{" "}
+                        <span style={{ color: "var(--text-secondary)" }}>
+                          {mark.verb === "void" ? "voided" : "amended"} by {mark.by}{mark.reason ? `: ${mark.reason}` : ""}
+                        </span>
+                      </span>
+                    )}
+                    {r.notes}
+                  </TD>
+                </TR>
+              );
+            })}
           </TBody>
         </Table>
       )}

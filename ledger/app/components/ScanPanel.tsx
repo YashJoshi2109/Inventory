@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AlertTriangle, CheckCircle2, CircleHelp, Loader2, MapPin, Printer, QrCode, ScanLine, Sparkles, Undo2, XCircle,
+  AlertTriangle, CheckCircle2, CircleHelp, ClipboardCheck, Loader2, MapPin, Printer, QrCode, ScanLine, Sparkles, Undo2, XCircle,
 } from "lucide-react";
 import { Badge, Button, Card, Page, PageHeader, SectionTitle, cn } from "@sear/ui";
 import type { LedgerService } from "../../service/ledgerService.ts";
-import type { ScanOutcome } from "../../service/types.ts";
+import type { CountSummary, ScanOutcome } from "../../service/types.ts";
 import { CameraScanner } from "./CameraScanner.tsx";
 import { ScanGuide } from "./ScanGuide.tsx";
 import { LoadFromCloudButton, type CloudLoad } from "./CloudFirstRun.tsx";
@@ -93,6 +93,8 @@ export function ScanPanel({
   const [standing, setStanding] = useState<
     { command: string; locationLabel: string; secondsRemaining: number | null } | null>(null);
   const [confirmTo, setConfirmTo] = useState("");
+  /** A count is being written: its button stays disabled until it is. */
+  const [committing, setCommitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const historyKey = useRef(0);
   const modeRef = useRef<Mode>(mode);
@@ -155,6 +157,31 @@ export function ScanPanel({
       setSeq((s) => s + 1);
       inputRef.current?.focus();
     }
+  }
+
+  /** CMD-DONE showed the summary; this writes the missing rows and ends the count. */
+  async function commitCount() {
+    if (committing) return;
+    setError(null);
+    setCommitting(true);
+    try {
+      const summary = await service.commitCount();
+      setLast(null);
+      historyKey.current += 1;
+      const key = historyKey.current;
+      setHistory((h) => [{ seq: key, raw: "CMD-DONE", summary: `${summary.missing.length} marked missing`, tone: "primary" as Tone }, ...h].slice(0, 6));
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCommitting(false);
+      inputRef.current?.focus();
+    }
+  }
+
+  async function finishCount() {
+    const summary = await service.pendingCount();
+    if (summary) setLast({ result: "count-summary", summary });
   }
 
   async function confirmPlace(eventId: string, location: string) {
@@ -296,7 +323,8 @@ export function ScanPanel({
             {__LEDGER_PWA__ && <CameraScanner onScan={(v) => void logScan(v)} />}
           </Card>
 
-          <ArmedCard standing={standing} armed={armed} />
+          <ArmedCard standing={standing} armed={armed}
+                     onFinishCount={standing?.command === "cycle-count" ? () => void finishCount() : undefined} />
 
           <div aria-live="polite" aria-atomic="true">
             {pending ? (
@@ -320,6 +348,8 @@ export function ScanPanel({
                     setConfirmTo={setConfirmTo}
                     onConfirm={(id, to) => { void confirmPlace(id, to); setConfirmTo(""); }}
                     onIgnore={() => { setLast(null); inputRef.current?.focus(); }}
+                    onCommitCount={() => void commitCount()}
+                    committing={committing}
                   />
                 )}
               </div>
@@ -371,6 +401,7 @@ function summarize(o: ScanOutcome): { summary: string; tone: Tone } {
     case "armed": return { summary: "place armed", tone: "primary" };
     case "mode": return { summary: o.command === "done" ? "done" : o.command, tone: "primary" };
     case "needs-location": return { summary: "needs a place", tone: "warning" };
+    case "count-summary": return { summary: `${o.summary.missing.length} missing?`, tone: "warning" };
     case "logged":
       return o.item
         ? { summary: o.applied, tone: o.needsConfirmation ? "warning" : "success" }
@@ -379,10 +410,12 @@ function summarize(o: ScanOutcome): { summary: string; tone: Tone } {
 }
 
 function ArmedCard({
-  standing, armed,
+  standing, armed, onFinishCount,
 }: {
   standing: { command: string; locationLabel: string; secondsRemaining: number | null } | null;
   armed: { label: string; msRemaining: number } | null;
+  /** Set while a count is open: the same as scanning CMD-DONE. */
+  onFinishCount?: () => void;
 }) {
   const active = Boolean(standing || armed);
   return (
@@ -408,6 +441,11 @@ function ArmedCard({
           <>Nothing armed. Scan a place or shelf label to put items there, or a CMD- code from the station sheet.</>
         )}
       </p>
+      {onFinishCount && (
+        <Button type="button" size="touch" variant="secondary" className="ml-auto shrink-0" onClick={onFinishCount}>
+          Finish count
+        </Button>
+      )}
     </div>
   );
 }
@@ -440,7 +478,7 @@ function Feedback({
 }
 
 function Outcome({
-  last, raw, locations, confirmTo, setConfirmTo, onConfirm, onIgnore,
+  last, raw, locations, confirmTo, setConfirmTo, onConfirm, onIgnore, onCommitCount, committing,
 }: {
   last: ScanOutcome;
   raw: string;
@@ -449,7 +487,12 @@ function Outcome({
   setConfirmTo: (v: string) => void;
   onConfirm: (eventId: string, location: string) => void;
   onIgnore: () => void;
+  onCommitCount: () => void;
+  committing: boolean;
 }) {
+  if (last.result === "count-summary") {
+    return <CountSummaryCard summary={last.summary} locations={locations} onCommit={onCommitCount} onKeepCounting={onIgnore} busy={committing} />;
+  }
   if (last.result === "armed") {
     return (
       <Feedback tone="success" icon={<CheckCircle2 size={18} aria-hidden="true" />}>
@@ -522,6 +565,47 @@ function Outcome({
           </p>
         </div>
       )}
+    </Feedback>
+  );
+}
+
+/**
+ * CMD-DONE during a cycle count (requirements gap 6). Nothing has been written
+ * yet: the count is shown, and the missing rows are written only when the
+ * person says so. Keeping on counting leaves the count open.
+ */
+function CountSummaryCard({ summary, locations, onCommit, onKeepCounting, busy }: {
+  summary: CountSummary;
+  locations: Record<string, string>;
+  onCommit: () => void;
+  onKeepCounting: () => void;
+  busy: boolean;
+}) {
+  const place = locations[summary.place] ?? summary.place;
+  const missing = summary.missing.length;
+  return (
+    <Feedback tone={missing ? "warning" : "success"} icon={<ClipboardCheck size={18} aria-hidden="true" />} data-testid="count-summary">
+      <p>
+        <strong>Count of {place}:</strong> {summary.found.length} of {summary.expected.length} expected found
+        {summary.surprises.length ? `, ${summary.surprises.length} found here that were recorded elsewhere` : ""}
+        {summary.unknown.length ? `, ${summary.unknown.length} code${summary.unknown.length === 1 ? "" : "s"} matched no item` : ""}.
+      </p>
+      {missing > 0 ? (
+        <div>
+          <p>Not found, and will be marked missing from {place}:</p>
+          <ul className="mt-1 list-disc pl-5">
+            {summary.missing.map((r) => (
+              <li key={r.item_id}><span className="font-mono">{r.item_id}</span> {r.description}</li>
+            ))}
+          </ul>
+        </div>
+      ) : <p>Everything expected here was found.</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" size="touch" onClick={onCommit} disabled={busy} loading={busy}>
+          {missing ? `Mark ${missing} missing and finish` : "Record the count"}
+        </Button>
+        <Button type="button" size="touch" variant="secondary" onClick={onKeepCounting}>Keep counting</Button>
+      </div>
     </Feedback>
   );
 }

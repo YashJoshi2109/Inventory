@@ -19,6 +19,8 @@ import type {
   CheckpointFiles, CloudChannel, CloudSyncReport, CloudSyncStatus, FolderSyncResult, HostMeta,
   ImportRows, LedgerMirror, MirrorResult, PinVerdict, PinVerifier, PublishResult, SharedRows,
   SyncChannel, SyncStatus,
+  AdminSessionIssuer, RawArchive, RawRfidRow, ReaderChannel, ReaderConfigChange, ReaderInput, ReaderStatus, RfidSettings,
+  RfidSettingsStore,
 } from "../service/types.ts";
 
 /**
@@ -49,6 +51,28 @@ export interface DesktopApi {
   cloudConnect(username: string, password: string, label: string): Promise<CloudSyncStatus>;
   cloudDisconnect(): Promise<CloudSyncStatus>;
   cloudSync(): Promise<CloudSyncReport>;
+  /**
+   * Live RFID input, run by the main process (desktop/src/reader/hub.ts): the
+   * local push endpoint and an LLRP fixed reader feed one window engine, whose
+   * observations wait in data/rfid_outbox.jsonl until the page writes them.
+   */
+  rfidStatus(): Promise<ReaderStatus>;
+  rfidTake(): Promise<ReaderInput[]>;
+  rfidAck(throughId: number): Promise<void>;
+  /** Raw reads from a batch import, into data/raw_rfid/. */
+  rfidArchive(rows: RawRfidRow[]): Promise<void>;
+  rfidSettings(): Promise<RfidSettings>;
+  /** The main process checks the PIN again; config.ini is its file. */
+  rfidSaveSettings(settings: RfidSettings, pin: string): Promise<void>;
+  rfidConfigure(change: ReaderConfigChange, pin: string): Promise<ReaderStatus>;
+  rfidPushKey(pin: string): Promise<string>;
+  /**
+   * Open an admin session in the main process with a correct PIN; the token
+   * it returns stands in for the PIN on the calls above until the session
+   * idles out. The main process checks it, so the page cannot fake one.
+   */
+  adminSession(pin: string): Promise<string>;
+  adminSessionClose(): Promise<void>;
 }
 
 /** The global the preload script defines. */
@@ -182,4 +206,46 @@ export class DesktopCloud implements CloudChannel {
     this.takenGeneration = generation;
     return out;
   }
+}
+
+/** The main process's live reader input, over the bridge. */
+export class DesktopReader implements ReaderChannel {
+  constructor(private readonly api: DesktopApi) {}
+  status() { return this.api.rfidStatus(); }
+  take() { return this.api.rfidTake(); }
+  ack(throughId: number) { return this.api.rfidAck(throughId); }
+  configure(change: ReaderConfigChange, pin: string) { return this.api.rfidConfigure(change, pin); }
+  pushKey(pin: string) { return this.api.rfidPushKey(pin); }
+}
+
+/** Admin sessions held by the main process (desktop/src/adminSession.ts). */
+export class DesktopAdminSessions implements AdminSessionIssuer {
+  constructor(private readonly api: DesktopApi) {}
+  open(pin: string): Promise<string> { return this.api.adminSession(pin); }
+  close(): Promise<void> { return this.api.adminSessionClose(); }
+}
+
+/** Raw rows per bridge call: well inside the main process's per-call limit. */
+const ARCHIVE_CHUNK_ROWS = 50_000;
+
+/** Raw reads into data/raw_rfid/<device>_<YYYYMMDD>.csv, written by the main process. */
+export class DesktopRawArchive implements RawArchive {
+  readonly where = "data/raw_rfid/ beside the ledgers (never synced)";
+  private appended = 0;
+  constructor(private readonly api: DesktopApi) {}
+  async append(rows: readonly RawRfidRow[]): Promise<void> {
+    // The main process refuses more than 100 000 rows per call (main.ts asRows).
+    for (let i = 0; i < rows.length; i += ARCHIVE_CHUNK_ROWS) {
+      await this.api.rfidArchive(rows.slice(i, i + ARCHIVE_CHUNK_ROWS));
+    }
+    this.appended += rows.length;
+  }
+  async count(): Promise<number> { return this.appended; }
+}
+
+/** Antenna map and tuning in config.ini's [antenna_zones] and [tuning]. */
+export class DesktopRfidSettings implements RfidSettingsStore {
+  constructor(private readonly api: DesktopApi) {}
+  load(): Promise<RfidSettings> { return this.api.rfidSettings(); }
+  save(settings: RfidSettings, pin: string): Promise<void> { return this.api.rfidSaveSettings(settings, pin); }
 }

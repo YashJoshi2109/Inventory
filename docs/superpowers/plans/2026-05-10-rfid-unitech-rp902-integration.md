@@ -129,10 +129,10 @@ Expected: `Application startup complete.` — no import errors.
 - [ ] **Step 4: Smoke-test item creation via curl (need auth token first)**
 
 ```bash
-# Login — replace with real credentials
+# Login — credentials come from the environment, never from this file
 TOKEN=$(curl -s -X POST http://localhost:8000/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"admin123"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+  -d "{\"username\":\"$SMOKE_LOGIN_USERNAME\",\"password\":\"$SMOKE_LOGIN_PASSWORD\"}" | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
 
 # Create test item
 curl -s -X POST http://localhost:8000/api/v1/items \
