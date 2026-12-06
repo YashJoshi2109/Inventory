@@ -64,6 +64,8 @@ function fakeMain(id: string, dataDir: string, pinHash: string, folder = ""): De
     rfidSaveSettings: () => ipc(undefined),
     rfidConfigure: () => Promise.reject(new Error("no reader in this test")),
     rfidPushKey: () => Promise.reject(new Error("no reader in this test")),
+    adminSession: () => Promise.reject(new Error("no sessions in this test")),
+    adminSessionClose: () => ipc(undefined),
   };
 }
 

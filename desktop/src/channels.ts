@@ -25,6 +25,8 @@ export const CH = {
   rfidSaveSettings: "rfid:save-settings",
   rfidConfigure: "rfid:configure",
   rfidPushKey: "rfid:push-key",
+  adminSession: "admin:session",
+  adminSessionClose: "admin:session-close",
   /** The Set Admin PIN window's one call. */
   changePin: "pin:change",
   pinDialogInfo: "pin:info",

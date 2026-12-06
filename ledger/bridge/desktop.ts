@@ -19,7 +19,8 @@ import type {
   CheckpointFiles, CloudChannel, CloudSyncReport, CloudSyncStatus, FolderSyncResult, HostMeta,
   ImportRows, LedgerMirror, MirrorResult, PinVerdict, PinVerifier, PublishResult, SharedRows,
   SyncChannel, SyncStatus,
-  RawArchive, RawRfidRow, ReaderChannel, ReaderConfigChange, ReaderInput, ReaderStatus, RfidSettings, RfidSettingsStore,
+  AdminSessionIssuer, RawArchive, RawRfidRow, ReaderChannel, ReaderConfigChange, ReaderInput, ReaderStatus, RfidSettings,
+  RfidSettingsStore,
 } from "../service/types.ts";
 
 /**
@@ -65,6 +66,13 @@ export interface DesktopApi {
   rfidSaveSettings(settings: RfidSettings, pin: string): Promise<void>;
   rfidConfigure(change: ReaderConfigChange, pin: string): Promise<ReaderStatus>;
   rfidPushKey(pin: string): Promise<string>;
+  /**
+   * Open an admin session in the main process with a correct PIN; the token
+   * it returns stands in for the PIN on the calls above until the session
+   * idles out. The main process checks it, so the page cannot fake one.
+   */
+  adminSession(pin: string): Promise<string>;
+  adminSessionClose(): Promise<void>;
 }
 
 /** The global the preload script defines. */
@@ -208,6 +216,13 @@ export class DesktopReader implements ReaderChannel {
   ack(throughId: number) { return this.api.rfidAck(throughId); }
   configure(change: ReaderConfigChange, pin: string) { return this.api.rfidConfigure(change, pin); }
   pushKey(pin: string) { return this.api.rfidPushKey(pin); }
+}
+
+/** Admin sessions held by the main process (desktop/src/adminSession.ts). */
+export class DesktopAdminSessions implements AdminSessionIssuer {
+  constructor(private readonly api: DesktopApi) {}
+  open(pin: string): Promise<string> { return this.api.adminSession(pin); }
+  close(): Promise<void> { return this.api.adminSessionClose(); }
 }
 
 /** Raw rows per bridge call: well inside the main process's per-call limit. */

@@ -40,6 +40,9 @@ export const webCryptoKdf: { pbkdf2: Pbkdf2Sha256; sha256: Sha256 } = {
   },
 };
 
+/** How long an unlocked admin session lasts without use. */
+export const ADMIN_SESSION_MS = 5 * 60 * 1000;
+
 export const UNSET_MESSAGE =
   "no admin PIN is set in config.ini; admin actions are blocked until one is (run the program with --set-admin-pin)";
 

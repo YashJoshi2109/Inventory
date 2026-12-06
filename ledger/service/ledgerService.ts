@@ -32,13 +32,15 @@ import {
   type SyncChannel, type SyncReport, type SyncStatus,
   type CloudChannel, type CloudSyncReport, type CloudSyncStatus,
   type MovementSummary, type RawArchive, type ReaderChannel, type ReaderConfigChange, type ReaderStatus,
-  type RfidSettings, type RfidSettingsStore, type PhotoStore,
+  type RfidSettings, type RfidSettingsStore, type PhotoStore, type AdminSessionIssuer,
 } from "./types.ts";
 import { DEFAULT_RFID_TUNING, validateAntennaMap, validateTuning } from "../core/rfid.ts";
 import { parseBatch, planBatch, type BatchPlan, type BatchProblem } from "../core/rfidImport.ts";
 import { movementSummary } from "../core/history.ts";
 import { MemoryRawArchive, MemoryRfidSettings } from "../store/rfid.ts";
-import { LocalPinVerifier, NoAdminOnThisDevice, type PinVerifier } from "./pin.ts";
+import { ADMIN_SESSION_MS, LocalPinVerifier, NoAdminOnThisDevice, type PinVerifier } from "./pin.ts";
+
+export { ADMIN_SESSION_MS } from "./pin.ts";
 import {
   COMMAND_IDLE_SECONDS, canonicalLocationCode, commandFor, mergeLocationCatalog,
   type CommandVerb, type LocationCatalog,
@@ -102,6 +104,8 @@ export interface LedgerServiceOptions {
   rfidSettings?: RfidSettingsStore;
   /** Item photos, where the build keeps them (the phone). */
   photos?: PhotoStore;
+  /** Admin sessions in the process that holds the PIN (the desktop), for calls it re-checks. */
+  adminSessions?: AdminSessionIssuer;
 }
 
 /** The delivery channel the desktop reader's outbox ids are recorded under. */
@@ -131,8 +135,6 @@ export interface RfidImportResult extends RfidImportPreview {
   written: number;
 }
 
-/** How long an unlocked admin session lasts without use. */
-export const ADMIN_SESSION_MS = 5 * 60 * 1000;
 
 /** Thrown when an admin-gated action is refused; `reason` says why. */
 export class AdminRefusedError extends Error {
@@ -197,6 +199,9 @@ export class LedgerService {
   private readonly rawArchive: RawArchive;
   private readonly rfidSettingsStore: RfidSettingsStore;
   private readonly photos: PhotoStore | null;
+  private readonly adminSessions: AdminSessionIssuer | null;
+  /** The main process's token for the unlocked session, or "". */
+  private adminToken = "";
 
   /** Ephemeral session state. Deliberately not persisted. */
   private user = "";
@@ -243,6 +248,7 @@ export class LedgerService {
     this.rawArchive = opts.rawArchive ?? new MemoryRawArchive();
     this.rfidSettingsStore = opts.rfidSettings ?? new MemoryRfidSettings();
     this.photos = opts.photos ?? null;
+    this.adminSessions = opts.adminSessions ?? null;
     this.applyLocationCatalog(this.cloudChannel?.status().catalog ?? null);
   }
 
@@ -801,6 +807,7 @@ export class LedgerService {
   async unlockAdmin(pin: string): Promise<boolean> {
     const verdict = await this.pinVerifier.verify(pin);
     if (verdict.ok) {
+      this.adminToken = this.adminSessions ? await this.adminSessions.open(pin) : "";
       this.adminUntilMs = this.nowMs() + ADMIN_SESSION_MS;
       return true;
     }
@@ -814,7 +821,21 @@ export class LedgerService {
   /** False on a device that never holds the admin PIN (the phone): the UI says where to go instead. */
   adminPossibleHere(): boolean { return !(this.pinVerifier instanceof NoAdminOnThisDevice); }
 
-  lockAdmin(): void { this.adminUntilMs = 0; }
+  lockAdmin(): void {
+    this.adminUntilMs = 0;
+    this.adminToken = "";
+    void this.adminSessions?.close();
+  }
+
+  /**
+   * What to hand a channel that checks admin again in another process: the
+   * PIN when one was typed, otherwise the unlocked session's token. Throws as
+   * requireAdmin does when neither is good.
+   */
+  private async adminCredential(pin?: string): Promise<string> {
+    await this.requireAdmin(pin);
+    return pin || this.adminToken;
+  }
   isAdminUnlocked(): boolean { return this.adminUntilMs > this.nowMs(); }
 
   private async requireAdmin(pin?: string): Promise<void> {
@@ -1102,14 +1123,14 @@ export class LedgerService {
    * the ledger shows when the physical install moved and who ran the program.
    */
   async saveRfidSettings(next: RfidSettings, pin: string): Promise<RfidSettings> {
-    await this.requireAdmin(pin);
+    const credential = await this.adminCredential(pin);
     const tuning = { ...DEFAULT_RFID_TUNING, ...next.tuning };
     const antennaMap = Object.fromEntries(Object.entries(next.antennaMap)
       .map(([k, v]) => [k.trim(), v.trim().toUpperCase()]).filter(([k, v]) => k && v));
     const errors = [...validateTuning(tuning), ...validateAntennaMap(antennaMap, Object.keys(this.config.locations))];
     if (errors.length) throw new Error(errors.join("; "));
     const settings = { antennaMap, tuning };
-    await this.rfidSettingsStore.save(settings, pin);
+    await this.rfidSettingsStore.save(settings, credential);
     await this.appendAndMirror({
       event_type: "command",
       value: Object.entries(antennaMap).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${k}=${v}`).join("; "),
@@ -1219,14 +1240,12 @@ export class LedgerService {
 
   async configureReader(change: ReaderConfigChange, pin: string): Promise<ReaderStatus> {
     if (!this.reader) throw new Error("this program has no live reader input; import handheld files instead");
-    await this.requireAdmin(pin);
-    return this.reader.configure(change, pin);
+    return this.reader.configure(change, await this.adminCredential(pin));
   }
 
   async readerPushKey(pin: string): Promise<string> {
     if (!this.reader) throw new Error("this program has no live reader input");
-    await this.requireAdmin(pin);
-    return this.reader.pushKey(pin);
+    return this.reader.pushKey(await this.adminCredential(pin));
   }
 
   /** Where every tag was last observed, recent moves and lost tags, from the ledger. */

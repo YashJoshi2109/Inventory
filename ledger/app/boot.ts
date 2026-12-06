@@ -15,7 +15,7 @@ import {
   HostMirror, HostPinVerifier, HostSync, NullMirror, probeHost, type HostMeta,
 } from "../bridge/client.ts";
 import {
-  DesktopCloud, DesktopMirror, DesktopPinVerifier, DesktopRawArchive, DesktopReader, DesktopRfidSettings, DesktopSync,
+  DesktopAdminSessions, DesktopCloud, DesktopMirror, DesktopPinVerifier, DesktopRawArchive, DesktopReader, DesktopRfidSettings, DesktopSync,
   desktopApi,
 } from "../bridge/desktop.ts";
 import { DexieRawArchive, LocalRfidSettings } from "../store/rfid.ts";
@@ -91,6 +91,7 @@ export async function bootApp(): Promise<BootedApp> {
       sync: new DesktopSync(desktop),
       cloud: new DesktopCloud(desktop, await desktop.cloudStatus()),
       reader: new DesktopReader(desktop),
+      adminSessions: new DesktopAdminSessions(desktop),
       rawArchive: new DesktopRawArchive(desktop),
       rfidSettings: new DesktopRfidSettings(desktop),
     } : {

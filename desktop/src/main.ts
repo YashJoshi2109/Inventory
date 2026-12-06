@@ -37,6 +37,7 @@ import { CH } from "./channels.ts";
 import { CloudController } from "./cloud.ts";
 import { UpdateChecker, type UpdateStatus } from "./updates.ts";
 import { ReaderHub } from "./reader/hub.ts";
+import { AdminSessions } from "./adminSession.ts";
 import { hubConfig, loadRfidSettings, pushKey, saveRfidSettings } from "./reader/settings.ts";
 import { DEFAULT_RFID_TUNING, validateAntennaMap, validateTuning, type RfidTuning } from "../../ledger/core/rfid.ts";
 import { RAW_RFID_COLUMNS, type RawRfidRow } from "../../ledger/core/rfidImport.ts";
@@ -130,6 +131,7 @@ let pin: AdminPin;
 let install: FolderInstall;
 let cloud: CloudController;
 let reader: ReaderHub;
+let adminSessions: AdminSessions;
 
 const MAX_PORT = 65535;
 
@@ -317,10 +319,10 @@ function registerIpc(): void {
 
   // Live RFID input. Settings and sources are config.ini's, so every change
   // re-checks the PIN here, where the hash lives, whatever the page checked.
-  const admin = async (p: unknown) => {
-    const verdict = await pin.verify(asString(p, 256));
-    if (!verdict.ok) throw new Error(verdict.message);
-  };
+  // A PIN, or the token of a session the page opened with one (adminSession.ts).
+  const admin = (p: unknown) => adminSessions.check(asString(p, 256));
+  ui(CH.adminSession, (p) => adminSessions.open(asString(p, 256)));
+  ui(CH.adminSessionClose, () => { adminSessions.close(); });
   ui(CH.rfidStatus, () => reader.status());
   ui(CH.rfidTake, () => reader.take());
   ui(CH.rfidAck, (id) => {
@@ -629,6 +631,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     config = new ConfigFile(paths.config);
     pin = new AdminPin(config);
+    adminSessions = new AdminSessions(pin);
     install = new FolderInstall({
       dataDir: paths.data,
       deviceId: config.get("device_id"),

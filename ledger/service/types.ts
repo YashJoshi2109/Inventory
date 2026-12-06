@@ -400,6 +400,16 @@ export interface ReaderConfigChange {
   llrpPort?: number;
 }
 
+/**
+ * Where the PIN is checked by another process (the desktop's main process):
+ * a correct PIN opens a session there, and its token is what the service
+ * passes for later admin calls made while unlocked.
+ */
+export interface AdminSessionIssuer {
+  open(pin: string): Promise<string>;
+  close(): Promise<void>;
+}
+
 /** Item photos, kept on the device that took them (store/photos.ts). */
 export interface PhotoStore {
   put(itemId: string, blob: Blob, takenUtc: string): Promise<void>;

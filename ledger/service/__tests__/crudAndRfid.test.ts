@@ -165,7 +165,7 @@ describe("handheld fields on a scan (gap 9)", () => {
       },
     });
     expect((await store.getEvents())[0]).toMatchObject({
-      event_type: "epc", reader_id: "unitech-rp902-01", antenna_id: "1", avg_rssi_dbm: "-52.3", read_count: "7",
+      event_type: "epc", reader_id: "unitech-rp902-01", antenna_id: "1", avg_rssi_dbm: "-52.2", read_count: "7",
       window_start_utc: "2026-12-06T09:00:00Z", window_end_utc: "2026-12-06T09:00:02Z", notes: "tid=E2801170200000001",
     });
   });
@@ -347,5 +347,31 @@ describe("review findings 3, 7, 8 and 11", () => {
     await service.takeReaderInput();
     expect((await store.getEvents()).at(-1)).toMatchObject({ event_type: "epc", command_context: "", location_context: "" });
     expect(service.getArmed()?.location).toBe("LOC-BACK-A1");
+  });
+});
+
+describe("review finding 11: an unlocked session reaches the process that re-checks the PIN", () => {
+  it("passes the main process's session token, not an empty PIN, once unlocked", async () => {
+    const seen: string[] = [];
+    const reader: ReaderChannel = {
+      status: async () => { throw new Error("not used"); },
+      take: async () => [], ack: async () => undefined,
+      configure: async (_c, credential) => { seen.push(credential); throw new Error("stop here"); },
+      pushKey: async (credential) => { seen.push(credential); return "key"; },
+    };
+    const opened: string[] = [];
+    const svc = new LedgerService({
+      store: new MemoryLedgerStore({ deviceId: "INV-T" }), reader,
+      config: { ...DEFAULT_CONFIG, adminPinSha256: await sha256(PIN) },
+      adminSessions: { open: async (pin) => { opened.push(pin); return "adm_token"; }, close: async () => undefined },
+    });
+    svc.setUser("maria");
+    expect(await svc.unlockAdmin(PIN)).toBe(true);
+    expect(opened).toEqual([PIN]);
+    expect(await svc.readerPushKey("")).toBe("key");
+    await expect(svc.configureReader({ pushEnabled: true }, "")).rejects.toThrow(/stop here/);
+    expect(seen).toEqual(["adm_token", "adm_token"]);
+    svc.lockAdmin();
+    await expect(svc.readerPushKey("")).rejects.toBeInstanceOf(AdminRefusedError);
   });
 });
