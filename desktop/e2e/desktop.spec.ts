@@ -276,9 +276,14 @@ test("security: isolated, sandboxed renderer, strict CSP, narrow preload API, no
   expect(page.node).toEqual(["undefined", "undefined", "undefined", "undefined"]);
   expect(page.api).toEqual([
     "cloudConnect", "cloudDisconnect", "cloudStatus", "cloudSync",
-    "meta", "pickSyncFolder", "publishCheckpoint", "readAll", "readShared", "setSyncFolder", "sync",
-    "syncStatus", "transport", "verifyPin", "write",
+    "meta", "pickSyncFolder", "publishCheckpoint", "readAll", "readShared",
+    "rfidAck", "rfidArchive", "rfidConfigure", "rfidPushKey", "rfidSaveSettings", "rfidSettings", "rfidStatus", "rfidTake",
+    "setSyncFolder", "sync", "syncStatus", "transport", "verifyPin", "write",
   ]);
+  // The handheld push endpoint is off until an admin turns it on: no port is open by default.
+  const reader = await a.page.evaluate(() =>
+    (window as unknown as { ledgerDesktop: { rfidStatus(): Promise<{ push: { enabled: boolean }; live: boolean }> } }).ledgerDesktop.rfidStatus());
+  expect(reader).toMatchObject({ push: { enabled: false }, live: false });
   // Cloud sync is off by default: the main process has sent nothing, and the page sees no token.
   const cloud = await a.page.evaluate(() =>
     (window as unknown as { ledgerDesktop: { cloudStatus(): Promise<Record<string, unknown>> } }).ledgerDesktop.cloudStatus());

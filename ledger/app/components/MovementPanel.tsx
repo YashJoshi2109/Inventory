@@ -194,7 +194,7 @@ function ReaderBanner({ live, reader }: { live: boolean; reader: ReaderStatus | 
               ))}
             </ul>
             <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-              {reader.readsLastMinute} reads in the last minute, {reader.tagsPresent} tags present, {reader.windowsClosed} windows closed
+              {reader.readsLastMinute} reads in the last minute, {reader.tagsPresent} tag{reader.tagsPresent === 1 ? "" : "s"} present, {reader.windowsClosed} windows closed
               {reader.pending ? `, ${reader.pending} rows waiting to be written` : ""}
               {reader.refused ? `, ${reader.refused} refused at the endpoint` : ""}.
               {reader.unmappedAntennas.length ? ` Unmapped antennas: ${reader.unmappedAntennas.join(", ")}.` : ""}

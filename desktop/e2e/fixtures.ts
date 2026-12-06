@@ -59,6 +59,9 @@ export interface LaunchOptions {
   app?: Record<string, string>;
   /** Keys written into config.ini's [cloud] section, e.g. a local backend's base_url. */
   cloud?: Record<string, string>;
+  /** Keys written into config.ini's [reader] section, e.g. the push endpoint's port and key. */
+  reader?: Record<string, string>;
+
   /** Extra Chromium switches, e.g. a dead proxy for the no-network run. */
   extraArgs?: string[];
   colorScheme?: "light" | "dark";
@@ -66,11 +69,15 @@ export interface LaunchOptions {
 
 export async function launch(opts: LaunchOptions = {}): Promise<Instance> {
   const root = opts.root ?? mkdtempSync(join(tmpdir(), "ledger-desktop-"));
-  if ((opts.app || opts.cloud) && !existsSync(join(root, "config.ini"))) {
+  if ((opts.app || opts.cloud || opts.reader) && !existsSync(join(root, "config.ini"))) {
     const lines = Object.entries(opts.app ?? {}).map(([k, v]) => `${k} = ${v}`);
     const cloud = Object.entries(opts.cloud ?? {}).map(([k, v]) => `${k} = ${v}`);
-    writeFileSync(join(root, "config.ini"),
-      ["[app]", ...lines, "", ...(cloud.length ? ["[cloud]", ...cloud, ""] : [])].join("\n"));
+    const reader = Object.entries(opts.reader ?? {}).map(([k, v]) => `${k} = ${v}`);
+    writeFileSync(join(root, "config.ini"), [
+      "[app]", ...lines, "",
+      ...(cloud.length ? ["[cloud]", ...cloud, ""] : []),
+      ...(reader.length ? ["[reader]", ...reader, ""] : []),
+    ].join("\n"));
   }
   const exe = packagedExecutable();
   const args = [...(exe ? [] : [DESKTOP]), `--root=${root}`, ...(opts.extraArgs ?? [])];
