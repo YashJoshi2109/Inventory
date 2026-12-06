@@ -9,7 +9,8 @@ const NOW = Date.parse("2026-12-06T12:00:00Z");
 function state(over: Partial<IngestState> = {}): IngestState {
   return {
     enabled: false, mode: "off", forced_off: false, env_default: "false", changed_by: null, changed_at: null,
-    last_ingest_at: null, last_run: null, last_dry_run: null, open_reviews: 0, held_rows: 0, ...over,
+    last_ingest_at: null, last_run: null, last_dry_run: null, open_reviews: 0, held_rows: 0, started: true,
+    history_rows: 0, ...over,
   };
 }
 

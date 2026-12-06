@@ -28,7 +28,7 @@ function user(role: Role) {
 
 function report(over: Record<string, unknown> = {}) {
   return {
-    dry_run: true, started_at: "2026-12-06T11:58:00Z", finished_at: "2026-12-06T11:58:01Z", rows_seen: 6,
+    dry_run: true, started_at: "2026-12-06T11:58:00Z", finished_at: "2026-12-06T11:58:01Z", rows_seen: 6, rows_total: 6,
     applied: 3, noop: 1, held: 1, skipped: 1, reversed: 0, voided: 0, waiting: 0, items_created: 1,
     items_revised: 0, reviews_opened: 1, retried: 0, cursor: 42, errors: [],
     changes: ["INV0A1B2C3D4E-000004: TRANSFER 1 x PR-ZEBRA170-001 LOC-D2 -> LOC-A1",
@@ -37,10 +37,10 @@ function report(over: Record<string, unknown> = {}) {
   };
 }
 
-interface Mock { mode: Mode; puts: Mode[]; ingestCalls: number }
+interface Mock { mode: Mode; puts: Mode[]; histories: boolean[]; ingestCalls: number; resolves: string[]; voids: number }
 
 async function setup(page: Page, context: BrowserContext, role: Role, theme: "light" | "dark" = "light"): Promise<Mock> {
-  const mock: Mock = { mode: "off", puts: [], ingestCalls: 0 };
+  const mock: Mock = { mode: "off", puts: [], histories: [], ingestCalls: 0, resolves: [], voids: 0 };
   await context.addInitScript(([t, u]) => {
     localStorage.setItem("sierlab-theme", JSON.stringify({ state: { theme: t }, version: 0 }));
     localStorage.setItem("sierlab-auth", JSON.stringify({
@@ -52,7 +52,7 @@ async function setup(page: Page, context: BrowserContext, role: Role, theme: "li
     changed_by: mock.puts.length ? "lab-admin" : null,
     changed_at: mock.puts.length ? new Date().toISOString() : null,
     last_ingest_at: "2026-12-06T11:50:00Z", last_run: report({ dry_run: false, changes: [] }),
-    last_dry_run: report(), open_reviews: 1, held_rows: 1,
+    last_dry_run: report(), open_reviews: 1, held_rows: 1, started: mock.puts.includes("on"), history_rows: 4,
   });
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
@@ -65,8 +65,10 @@ async function setup(page: Page, context: BrowserContext, role: Role, theme: "li
       mock.ingestCalls += 1;
       if (role !== "admin") return json({ detail: "an admin's sign-in is required" }, 403);
       if (method === "PUT") {
-        mock.mode = (route.request().postDataJSON() as { mode: Mode }).mode;
+        const body = route.request().postDataJSON() as { mode: Mode; include_history?: boolean };
+        mock.mode = body.mode;
         mock.puts.push(mock.mode);
+        mock.histories.push(Boolean(body.include_history));
       }
       return json(state());
     }
@@ -84,6 +86,14 @@ async function setup(page: Page, context: BrowserContext, role: Role, theme: "li
             event_type: "gtin", value: "E280111222233344440030", location_context: "LOC-C1", command_context: "place" },
         ],
       }] });
+    }
+    if (path === "/ledger/cloud/review/3/resolve") {
+      mock.resolves.push((route.request().postDataJSON() as { keep_event_id: string }).keep_event_id);
+      return json({ review_id: 3, voids: ["INV-372879-000099"] });
+    }
+    if (path === "/ledger/cloud/review/3/dismiss") {
+      mock.voids += 1;
+      return json({ review_id: 3, voids: ["INV-372879-000099", "INV-372879-000100"] });
     }
     if (path === "/ledger/cloud/resync-check") {
       return json({ cloud_device_id: "INV-372879", checked_at: "2026-12-06T12:00:00Z", real_items: 18, ledger_items: 18,
@@ -124,11 +134,16 @@ test.describe("the top-bar switch", () => {
     const dialog = page.getByText("Phone and desktop scans will change cloud stock.");
     await expect(dialog).toBeVisible();
     expect(mock.puts).toEqual([]);                         // nothing changes before the answer
+    // The first switch-on says how many earlier scans there are, and leaves them out unless asked.
+    const history = page.getByRole("checkbox", { name: /Also apply the 4 scan/ });
+    await expect(history).not.toBeChecked();
+    await history.check();
     await page.screenshot({ path: join(SHOTS, "twoway-confirm-on-light.png") });
     await page.getByRole("button", { name: "Turn on" }).click();
     await expect(group.getByRole("radio", { name: "On" })).toHaveAttribute("aria-checked", "true");
     await expect(page.getByText(/Two-way sync is on/)).toBeVisible();
     expect(mock.puts).toEqual(["on"]);
+    expect(mock.histories).toEqual([true]);
     await expect(control.getByTestId("two-way-dot")).toHaveAttribute("data-mode", "on");
   });
 
@@ -184,6 +199,31 @@ test.describe("the top-bar switch", () => {
       expect(mock.ingestCalls).toBe(0);
     });
   }
+});
+
+test.describe("the review list", () => {
+  test.use({ viewport: DESKTOP });
+
+  test("keeping one side and voiding everywhere each ask first, and cancel sends nothing", async ({ page, context }) => {
+    const mock = await setup(page, context, "admin");
+    await page.goto("/ledger-activity");
+    const review = page.getByTestId("review");
+    await review.getByRole("radio", { name: /INV7F00AA11BB/ }).check();
+    await review.getByRole("button", { name: "Keep the selected one" }).click();
+    await expect(page.getByText("Keep this one and void the others?")).toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    expect(mock.resolves).toEqual([]);
+    await review.getByRole("button", { name: "Keep the selected one" }).click();
+    await page.getByRole("button", { name: "Keep it" }).click();
+    await expect(page.getByText(/voided 1 on every device/)).toBeVisible();
+    expect(mock.resolves).toEqual(["INV7F00AA11BB-000002"]);
+
+    await review.getByRole("button", { name: "Void on every device" }).click();
+    await expect(page.getByText("Void on every device?")).toBeVisible();
+    await axe(page, "void confirmation");
+    await page.getByRole("button", { name: "Void them" }).click();
+    await expect.poll(() => mock.voids).toBe(1);
+  });
 });
 
 test.describe("the phone's More sheet", () => {

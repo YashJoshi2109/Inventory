@@ -80,6 +80,7 @@ export interface IngestReport {
   started_at: string;
   finished_at: string;
   rows_seen: number;
+  rows_total: number;
   applied: number;
   noop: number;
   held: number;
@@ -108,11 +109,15 @@ export interface IngestState {
   last_dry_run: IngestReport | null;
   open_reviews: number;
   held_rows: number;
+  /** False until two-way sync is first switched on. */
+  started: boolean;
+  /** Device rows recorded before that, which the first switch-on may include. */
+  history_rows: number;
 }
 
 export type ReviewKind =
   | "conflict" | "unknown_item" | "unknown_location" | "ambiguous_shelf" | "insufficient_stock"
-  | "no_shelf" | "count_mismatch" | "missing" | "retired_item" | "id_collision" | "possible_duplicate"
+  | "no_shelf" | "count_mismatch" | "missing" | "retired_item" | "id_collision" | "possible_duplicate" | "foreign_item"
   | "malformed" | "unsupported" | "reversal_blocked";
 
 export interface ReviewEvent {
@@ -176,8 +181,9 @@ export interface Whereabouts {
 
 export const syncApi = {
   ingestState: () => apiClient.get<IngestState>("/ledger/cloud/ingest").then((r) => r.data),
-  setIngestMode: (mode: IngestMode) =>
-    apiClient.put<IngestState>("/ledger/cloud/ingest", { mode }).then((r) => r.data),
+  setIngestMode: (mode: IngestMode, includeHistory = false) =>
+    apiClient.put<IngestState>("/ledger/cloud/ingest", { mode, include_history: includeHistory })
+      .then((r) => r.data),
   runIngest: (dryRun: boolean) =>
     apiClient.post<IngestReport>("/ledger/cloud/ingest/run", { dry_run: dryRun }).then((r) => r.data),
   reviews: (status: Review["status"] = "open") =>
