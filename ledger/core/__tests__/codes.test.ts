@@ -6,7 +6,7 @@ import { encodeQr, qrFits } from "../qr.ts";
 import {
   COMMAND_SHEET, LABEL_STOCKS, commandLabel, commandSheetIsComplete, digitalLink,
   identifierShape, itemIdentifiers, itemLabel, legacyLocationAlias, locationLabel, paginate,
-  perSheet, stockFits,
+  isTemporaryLabel, nextTemporaryNumber, perSheet, stockFits, temporaryLabel,
 } from "../codes.ts";
 import { gtinCheckDigit, isValidGtin } from "../gs1.ts";
 import { COMMAND_CODES, LAB_LOCATIONS } from "../locations.ts";
@@ -135,7 +135,8 @@ describe("item identifier shapes", () => {
     ["E28011700000020B5A7C1D2E", "tag-epc"],
     [TAG_SERIAL, "tag-serial"],
     ["SEAR001", "lab-label"],
-    ["T-0042", "lab-label"],
+    ["T-0042", "temp-label"],
+    ["t-0001", "temp-label"],
     ["hello there", "unknown"],
     ["00242041150011", "unknown"],                        // bad check digit is not a GTIN
   ])("%s is %s", (value, shape) => {
@@ -166,6 +167,16 @@ describe("item labels", () => {
   it("lists every identifier an item carries", () => {
     const ids = itemIdentifiers({ ...item, epc: SGTIN }).map((i) => i.field);
     expect(ids).toEqual(["GTIN", "Serial", "EPC"]);
+  });
+});
+
+describe("temporary labels", () => {
+  it("numbers them as the reference does, after the highest in use", () => {
+    expect(temporaryLabel(42)).toBe("T-0042");
+    expect(isTemporaryLabel("T-0042")).toBe(true);
+    expect(isTemporaryLabel("T-42")).toBe(false);
+    expect(nextTemporaryNumber(["T-0007", "SEAR001", "T-0141", ""])).toBe(142);
+    expect(nextTemporaryNumber([])).toBe(1);
   });
 });
 

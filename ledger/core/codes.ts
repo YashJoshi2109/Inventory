@@ -108,7 +108,8 @@ export type IdentifierShape =
   | "giai96"          // 24 hex, header 0x34
   | "tag-epc"         // 24 hex that is neither scheme: a chip's factory EPC (E28...)
   | "tag-serial"      // 16-32 hex that is not 24 long: a tag serial printed as a barcode
-  | "lab-label"       // a lab-printed label: T-0042, SEAR001, SN-0001, ITM-0001
+  | "temp-label"      // the lab's temporary item label, T-0042 (catalog/layout.py)
+  | "lab-label"       // another lab-printed label: SEAR001, SN-0001, ITM-0001
   | "unknown";
 
 export interface ShapeReading {
@@ -119,7 +120,27 @@ export interface ShapeReading {
   serial?: string;
 }
 
-const LAB_LABEL = /^(T-\d{1,6}|SEAR-?\d{1,6}|SN-\d{1,8}|ITM-\d{1,6})$/i;
+const LAB_LABEL = /^(SEAR-?\d{1,6}|SN-\d{1,8}|ITM-\d{1,6})$/i;
+const TEMP_LABEL = /^T-\d{4,6}$/i;
+
+/** The temporary label for number n, as the reference prints it: T-0042. */
+export function temporaryLabel(n: number): string {
+  return `T-${String(Math.max(0, Math.floor(n))).padStart(4, "0")}`;
+}
+
+/** True for a temporary item label, T-0001 and on. */
+export function isTemporaryLabel(value: string): boolean {
+  return TEMP_LABEL.test((value ?? "").trim());
+}
+
+/** The first temporary label number after every one already in use. */
+export function nextTemporaryNumber(values: readonly string[]): number {
+  let max = 0;
+  for (const v of values) {
+    if (isTemporaryLabel(v)) max = Math.max(max, Number(v.trim().slice(2)));
+  }
+  return max + 1;
+}
 
 /** What an item identifier looks like, without consulting the item master. */
 export function identifierShape(raw: string): ShapeReading {
@@ -140,6 +161,7 @@ export function identifierShape(raw: string): ShapeReading {
   if (/^[0-9A-F]{16,32}$/.test(upper) && /[A-F]/.test(upper)) {
     return { shape: "tag-serial", label: "tag serial", serial: upper };
   }
+  if (TEMP_LABEL.test(v)) return { shape: "temp-label", label: "temporary item label (T-####)", serial: upper };
   if (LAB_LABEL.test(v)) return { shape: "lab-label", label: "lab item label", serial: upper };
   return { shape: "unknown", label: "unrecognised code" };
 }
@@ -286,7 +308,7 @@ export function itemIdentifiers(item: LabelItem): { field: "GTIN" | "Serial" | "
 
 // -- label stock ------------------------------------------------------------------
 
-export type PaperSize = "letter" | "a4";
+export type PaperSize = "letter" | "a4" | "zebra-4x2";
 
 export interface LabelStock {
   id: string;
@@ -307,16 +329,22 @@ export interface LabelStock {
 const IN = 25.4;
 
 /**
- * Standard sheet stock. Avery 5160 is what the reference station and the
- * cloud app print to (3 x 10 on US Letter); L7160 is its A4 counterpart
- * (3 x 7); 5163 is the larger 4 x 2 in shelf label, the size of the
- * reference's Zebra labels.
+ * Label stock. Avery 5160 and the Zebra 4 x 2 in roll are the two layouts
+ * the lab's labels were printed on (reference catalog/make_place_labels.py,
+ * make_labels.py), so a reprint on either comes out as the label already on
+ * the shelf. L7160 is the A4 counterpart of 5160 (3 x 7); 5163 is 4 x 2 in
+ * on a Letter sheet, for a printer without the Zebra.
  */
 export const LABEL_STOCKS: readonly LabelStock[] = Object.freeze([
   {
     id: "avery-5160", name: "Avery 5160 / 8160 (30 per Letter sheet)", paper: "letter",
     columns: 3, rows: 10, labelWidth: 2.625 * IN, labelHeight: 1 * IN,
     marginTop: 0.5 * IN, marginLeft: 0.1875 * IN, pitchX: 2.75 * IN, pitchY: 1 * IN,
+  },
+  {
+    id: "zebra-4x2", name: "Zebra 4 x 2 in roll (one label per page)", paper: "zebra-4x2",
+    columns: 1, rows: 1, labelWidth: 4 * IN, labelHeight: 2 * IN,
+    marginTop: 0, marginLeft: 0, pitchX: 4 * IN, pitchY: 2 * IN,
   },
   {
     id: "avery-l7160", name: "Avery L7160 (21 per A4 sheet)", paper: "a4",
@@ -333,7 +361,13 @@ export const LABEL_STOCKS: readonly LabelStock[] = Object.freeze([
 export const PAPER_MM: Readonly<Record<PaperSize, { width: number; height: number }>> = Object.freeze({
   letter: { width: 8.5 * IN, height: 11 * IN },
   a4: { width: 210, height: 297 },
+  "zebra-4x2": { width: 4 * IN, height: 2 * IN },
 });
+
+/** The two stocks whose layout is the reference station's, drawn to match it exactly. */
+export function isReferenceStock(stock: LabelStock): boolean {
+  return stock.id === "avery-5160" || stock.id === "zebra-4x2";
+}
 
 /** Labels per sheet. */
 export function perSheet(stock: LabelStock): number {

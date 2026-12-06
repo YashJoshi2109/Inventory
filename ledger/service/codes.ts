@@ -8,11 +8,12 @@
  */
 export {
   COMMAND_SHEET, LABEL_STOCKS, PAPER_MM, commandLabel, digitalLink, identifierShape,
-  itemIdentifiers, itemLabel, legacyLocationAlias, locationLabel, paginate, perSheet,
+  isReferenceStock, isTemporaryLabel, itemIdentifiers, itemLabel, legacyLocationAlias, locationLabel,
+  nextTemporaryNumber, paginate, perSheet, temporaryLabel,
   type CommandSheetEntry, type GtinStyle, type LabelFace, type LabelItem, type LabelStock,
   type LinearCode, type MatrixCode, type PaperSize,
 } from "../core/codes.ts";
-export { code128Path, CODE128_QUIET_MODULES } from "../core/code128.ts";
+export { code128Path, encodeCode128, CODE128_QUIET_MODULES } from "../core/code128.ts";
 export { qrPath, QR_QUIET_MODULES } from "../core/qr.ts";
 export { BACK_SHELF_ROWS } from "../core/locations.ts";
 export { explainScan, type ScanExplanation, type ExplainedKind } from "./scanGuide.ts";
