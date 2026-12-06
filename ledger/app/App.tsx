@@ -415,6 +415,7 @@ export function App() {
           labelItems={labelItems}
           onPrint={openPrint}
           firstRun={firstRun()}
+          stock={status?.stock}
         />
       )}
       {tab === "log" && <LogPanel events={events} />}

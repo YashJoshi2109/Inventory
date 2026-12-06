@@ -47,6 +47,8 @@ from typing import NamedTuple, Optional
 # sequential so that two installs created the same day do not collide.
 DEVICE_PREFIX = "INV"
 SEQ_WIDTH = 6
+# The contract's datetime_utc (manual section 2): UTC, whole seconds, trailing Z.
+CONTRACT_TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 # device_id is [A-Z0-9-]; seq is the zero-padded tail after the LAST hyphen,
 # so a device_id containing hyphens still parses.

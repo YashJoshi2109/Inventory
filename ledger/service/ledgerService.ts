@@ -10,6 +10,7 @@
  * disagree about what a ledger means.
  */
 import { computeStatus, statusSnapshotRows, STATUS_SNAPSHOT_COLUMNS } from "../core/status.ts";
+import { computeStock } from "../core/stock.ts";
 import { buildCheckpoint } from "../core/sync.ts";
 import { toCsv } from "../core/csv.ts";
 import { EVENT_COLUMNS, ITEM_COLUMNS } from "../core/schema.ts";
@@ -845,12 +846,18 @@ export class LedgerService {
         rfidMinConfidence: this.config.rfidMinConfidence,
       },
     });
+    // Only the cloud counts units: its device id comes with the location
+    // catalog. Before the first catalog there is no trusted count at all.
+    const cloud = this.cloudChannel?.status().catalog?.cloud_device_id;
+    const stock = computeStock(items, events, { trustedDevices: cloud ? [cloud] : [] });
     return {
       rows: result.rows,
       conflicts: result.conflicts,
       unknownScans: result.unknownScans,
       malformedRows: result.malformed,
       nonContractEventTypes: result.stats.nonContractEventTypes,
+      stock: Object.fromEntries(stock.byItem),
+      malformedStockRows: stock.malformed,
       generatedAtMs: this.nowMs(),
     };
   }

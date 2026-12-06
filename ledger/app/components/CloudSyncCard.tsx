@@ -27,7 +27,9 @@ export function CloudBadge({ status }: { status: CloudSyncStatus }) {
   const variant = !status.connected ? "default" : !cloudOnline(status) ? "warning" : "success";
   return (
     <span className="hidden sm:inline-flex" data-testid="cloud-badge"
-          title={status.lastSyncedUtc ? `last synced to cloud ${status.lastSyncedUtc}` : undefined}>
+          title={status.lastSyncedUtc
+            ? `checked ${status.lastSyncedUtc}; sent to cloud ${status.lastSentUtc ?? "never"}; received from cloud ${status.lastReceivedUtc ?? "never"}`
+            : undefined}>
       <Badge variant={variant} dot>{cloudSummary(status)}</Badge>
     </span>
   );
@@ -145,6 +147,22 @@ export function CloudSyncCard({ service, onChanged }: {
           </span>
         )}
       </p>
+      {status.connected && (
+        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-sm" data-testid="cloud-directions">
+          <div className="flex gap-2">
+            <dt style={{ color: "var(--text-secondary)" }}>Sent to cloud</dt>
+            <dd className="font-mono" data-testid="cloud-last-sent" style={{ color: "var(--text-primary)" }}>
+              {status.lastSentUtc ? `${status.lastSentUtc} · ${status.lastSentRows ?? 0} rows` : "nothing yet"}
+            </dd>
+          </div>
+          <div className="flex gap-2">
+            <dt style={{ color: "var(--text-secondary)" }}>Received from cloud</dt>
+            <dd className="font-mono" data-testid="cloud-last-received" style={{ color: "var(--text-primary)" }}>
+              {status.lastReceivedUtc ? `${status.lastReceivedUtc} · ${status.lastReceivedRows ?? 0} rows` : "nothing yet"}
+            </dd>
+          </div>
+        </dl>
+      )}
       {status.lastError && status.lastError !== "offline" && (
         <p className="text-sm" role="alert" style={{ color: "var(--accent-danger-text)" }}>
           Last attempt{status.lastAttemptUtc ? ` (${status.lastAttemptUtc})` : ""} did not finish: {status.lastError}

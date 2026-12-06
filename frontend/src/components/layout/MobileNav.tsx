@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { transactionsApi } from "@/api/transactions";
 import { rateLimitApi } from "@/api/rateLimit";
 import { useAuthStore } from "@/store/auth";
+import { TwoWaySyncControl } from "./TwoWaySyncControl";
 import { useEffect, useMemo, useState } from "react";
 
 const primaryNav = [
@@ -120,6 +121,8 @@ export function MobileNav() {
                     {chatRateLimit.window_seconds === 60 ? " this minute" : ` in this ${chatRateLimit.window_seconds} s window`}
                   </p>
                 )}
+                <TwoWaySyncControl variant="sheet" />
+
                 {/* Smart Scan */}
                 <button
                   type="button"

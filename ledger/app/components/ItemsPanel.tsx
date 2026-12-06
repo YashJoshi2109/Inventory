@@ -5,9 +5,10 @@ import {
   Badge, Button, Card, Input, Page, PageHeader, SectionTitle, TBody, TD, TH, THead, TR, Table,
 } from "@sear/ui";
 import type { CatalogImportReport, LedgerService } from "../../service/ledgerService.ts";
-import type { ItemRow } from "../../service/types.ts";
+import type { ItemRow, StockBalance } from "../../service/types.ts";
 import type { LabelItem } from "../../service/codes.ts";
 import { CommandsView, ItemCodesView, PlacesView } from "./CodeViews.tsx";
+import { OnHand } from "./StatusTable.tsx";
 
 /** The Items tab's views. Codes live here rather than as more top-level tabs (Hick: seven at most). */
 export type ItemsView = "master" | "codes" | "places" | "commands";
@@ -33,7 +34,7 @@ const VIEW_SUBTITLE: Record<Exclude<ItemsView, "master">, string> = {
  * the error it is given -- it does not know what a check digit is.
  */
 export function ItemsPanel({
-  service, items, onChanged, view, onView, labelItems, onPrint, firstRun,
+  service, items, onChanged, view, onView, labelItems, onPrint, firstRun, stock = {},
 }: {
   service: LedgerService;
   items: ItemRow[];
@@ -45,6 +46,8 @@ export function ItemsPanel({
   onPrint: (kind: "items" | "shelves" | "commands") => void;
   /** Shown above the forms while the item master is empty, where the cloud can fill it. */
   firstRun?: ReactNode;
+  /** The cloud's count per shelf, by item_id (StatusView.stock). */
+  stock?: Record<string, StockBalance>;
 }) {
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("");
@@ -286,7 +289,7 @@ export function ItemsPanel({
       <Table stack caption="Item master ledger">
         <THead>
           <TH>event_id</TH><TH>item_id</TH><TH>action</TH><TH>description</TH>
-          <TH>GTIN</TH><TH>serial</TH><TH>EPC</TH><TH>by</TH>
+          <TH>GTIN</TH><TH>serial</TH><TH>EPC</TH><TH>on hand</TH><TH>by</TH>
           {adminOpen && <TH>admin</TH>}
         </THead>
         <TBody>
@@ -303,6 +306,7 @@ export function ItemsPanel({
               <TD label="GTIN" mono>{r.gtin}</TD>
               <TD label="serial" mono>{r.serial_number}</TD>
               <TD label="EPC" mono>{r.epc}</TD>
+              <TD label="on hand"><OnHand balance={stock[r.item_id]} /></TD>
               <TD label="by">{r.user}</TD>
               {adminOpen && (
                 <TD label="admin">

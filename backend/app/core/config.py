@@ -139,6 +139,17 @@ class Settings(BaseSettings):
     # phone always sees the cloud's latest writes even when no background
     # worker runs (Cloud Run throttles CPU between requests).
     LEDGER_PUBLISH_ON_PULL: bool = True
+    # Ledger -> cloud: apply phone and laptop rows to Postgres stock
+    # (app/services/ledger_ingest.py). The admin switch in the app is stored in
+    # the database; this is its default until an admin first sets it, and a
+    # hard kill: "force-off" keeps ingest off whatever the switch says.
+    #   false (default) | dry_run | true | force-off
+    LEDGER_INGEST_ENABLED: str = "false"
+    # Opposing actions on one item from two devices this close together are a
+    # conflict for a person, never a race one side wins (manual section 3).
+    LEDGER_AMBIGUITY_SECONDS: int = 10
+    # Rows one ingest run takes from the relay; the rest wait for the next run.
+    LEDGER_INGEST_BATCH: int = 500
 
     # MQTT — domain events to external subscribers (analytics, IoT, ERP)
     MQTT_ENABLED: bool = False

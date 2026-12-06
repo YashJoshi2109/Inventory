@@ -33,7 +33,7 @@ const variantStyles: Record<Variant, React.CSSProperties> = {
   danger: {
     background: "rgba(var(--accent-danger-rgb, 220,38,38), 0.12)",
     border: "1px solid var(--accent-danger)",
-    color: "var(--accent-danger)",
+    color: "var(--accent-danger-text, var(--accent-danger))",
   },
   ghost: {
     background: "transparent",
