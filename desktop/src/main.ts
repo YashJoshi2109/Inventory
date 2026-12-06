@@ -36,6 +36,11 @@ import { loadWindowState, saveWindowState, type WindowState } from "./windowStat
 import { CH } from "./channels.ts";
 import { CloudController } from "./cloud.ts";
 import { UpdateChecker, type UpdateStatus } from "./updates.ts";
+import { ReaderHub } from "./reader/hub.ts";
+import { hubConfig, loadRfidSettings, pushKey, saveRfidSettings } from "./reader/settings.ts";
+import { DEFAULT_RFID_TUNING, validateAntennaMap, validateTuning, type RfidTuning } from "../../ledger/core/rfid.ts";
+import { RAW_RFID_COLUMNS, type RawRfidRow } from "../../ledger/core/rfidImport.ts";
+import type { RfidSettings } from "../../ledger/service/types.ts";
 
 // Compiled in by scripts/build.mjs from the build's environment (the release
 // workflow sets them); absent in a plain source build.
@@ -124,6 +129,28 @@ let config: ConfigFile;
 let pin: AdminPin;
 let install: FolderInstall;
 let cloud: CloudController;
+let reader: ReaderHub;
+
+const MAX_PORT = 65535;
+
+/** RFID settings from the page, as plain records: keys and zones as strings, tuning as numbers. */
+function asRfidSettings(v: unknown): RfidSettings {
+  const s = (v ?? {}) as { antennaMap?: unknown; tuning?: unknown };
+  if (!s.antennaMap || typeof s.antennaMap !== "object" || !s.tuning || typeof s.tuning !== "object") {
+    throw new Error("expected {antennaMap, tuning}");
+  }
+  const antennaMap = Object.fromEntries(Object.entries(s.antennaMap as Record<string, unknown>)
+    .slice(0, MAX_ANTENNA_ENTRIES).map(([k, z]) => [asString(k, 128).trim(), asString(z, 64).trim().toUpperCase()]));
+  const tuning = { ...DEFAULT_RFID_TUNING };
+  for (const key of Object.keys(DEFAULT_RFID_TUNING) as (keyof RfidTuning)[]) {
+    const n = (s.tuning as Record<string, unknown>)[key];
+    if (n !== undefined) tuning[key] = Number(n);
+  }
+  return { antennaMap, tuning };
+}
+
+/** More antenna entries than any lab install has; bounds what the page can make us write. */
+const MAX_ANTENNA_ENTRIES = 256;
 let updates: UpdateChecker;
 /** The newer version already announced in a dialog this session, so it is said once. */
 let announcedVersion = "";
@@ -287,6 +314,53 @@ function registerIpc(): void {
   ui(CH.cloudConnect, (u, p, label) => cloud.connect(asString(u, 256).trim(), asString(p, 1024), asString(label ?? "", 100).trim()));
   ui(CH.cloudDisconnect, () => cloud.disconnect());
   ui(CH.cloudSync, () => cloud.syncNow());
+
+  // Live RFID input. Settings and sources are config.ini's, so every change
+  // re-checks the PIN here, where the hash lives, whatever the page checked.
+  const admin = async (p: unknown) => {
+    const verdict = await pin.verify(asString(p, 256));
+    if (!verdict.ok) throw new Error(verdict.message);
+  };
+  ui(CH.rfidStatus, () => reader.status());
+  ui(CH.rfidTake, () => reader.take());
+  ui(CH.rfidAck, (id) => {
+    if (!Number.isSafeInteger(id) || (id as number) < 0) throw new Error("expected an outbox id");
+    return reader.ack(id as number);
+  });
+  ui(CH.rfidArchive, (rows) => reader.archive(asRows<RawRfidRow>(rows, RAW_RFID_COLUMNS)));
+  ui(CH.rfidSettings, () => loadRfidSettings(config));
+  ui(CH.rfidSaveSettings, async (s, p) => {
+    await admin(p);
+    const settings = asRfidSettings(s);
+    const errors = [
+      ...validateTuning(settings.tuning),
+      ...validateAntennaMap(settings.antennaMap, Object.keys(config.locations())),
+    ];
+    if (errors.length) throw new Error(errors.join("; "));
+    saveRfidSettings(config, settings);
+    await reader.reconfigure(hubConfig(config, paths.data));
+  });
+  ui(CH.rfidConfigure, async (c, p) => {
+    await admin(p);
+    const change = (c ?? {}) as Record<string, unknown>;
+    const entries: Record<string, string> = {};
+    if (change.pushEnabled !== undefined) entries.push_enabled = change.pushEnabled === true ? "true" : "false";
+    if (change.llrpHost !== undefined) {
+      const host = asString(change.llrpHost, 253).trim();
+      if (host && !/^[A-Za-z0-9.-]+$/.test(host)) throw new Error("llrp host must be a host name or IPv4 address");
+      entries.llrp_host = host;
+    }
+    if (change.llrpPort !== undefined) {
+      if (!Number.isInteger(change.llrpPort) || (change.llrpPort as number) < 1 || (change.llrpPort as number) > MAX_PORT) {
+        throw new Error(`llrp port must be 1-${MAX_PORT}`);
+      }
+      entries.llrp_port = String(change.llrpPort);
+    }
+    config.setIn("reader", entries);
+    await reader.reconfigure(hubConfig(config, paths.data));
+    return reader.status();
+  });
+  ui(CH.rfidPushKey, async (p) => { await admin(p); return pushKey(config); });
 
   const dlg = (channel: string, fn: (...args: unknown[]) => unknown) =>
     ipcMain.handle(channel, (event, ...args) => { assertFrom(event, DIALOG_HOST); return fn(...args); });
@@ -552,7 +626,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", showMainWindow);
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     config = new ConfigFile(paths.config);
     pin = new AdminPin(config);
     install = new FolderInstall({
@@ -573,6 +647,10 @@ if (!app.requestSingleInstanceLock()) {
     });
     (globalThis as Record<string, unknown>).__ledgerCloud = cloud;
     cloud.start();
+    reader = new ReaderHub(hubConfig(config, paths.data));
+    (globalThis as Record<string, unknown>).__ledgerReader = reader;
+    await reader.start();
+    app.on("before-quit", () => { void reader.stop(); });
     powerMonitor.on("resume", () => cloud.tick());
     updates = new UpdateChecker({
       settings: { get: (k) => config.getIn("updates", k), set: (e) => config.setIn("updates", e) },

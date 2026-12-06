@@ -17,6 +17,7 @@ import { LocalPinVerifier, webCryptoKdf } from "../../service/pin.ts";
 import { LedgerService } from "../../service/ledgerService.ts";
 import { DEFAULT_CONFIG, type CloudSyncStatus, type HostMeta } from "../../service/types.ts";
 import { MemoryLedgerStore } from "../../store/memory.ts";
+import { defaultRfidSettings } from "../../store/rfid.ts";
 import { hashPin } from "../../core/pin.ts";
 
 const PIN = "246810";
@@ -55,6 +56,14 @@ function fakeMain(id: string, dataDir: string, pinHash: string, folder = ""): De
     cloudConnect: () => Promise.reject(new Error("no relay in this test")),
     cloudDisconnect: () => ipc(cloudOff(id)),
     cloudSync: () => Promise.reject(new Error("no relay in this test")),
+    rfidStatus: () => Promise.reject(new Error("no reader in this test")),
+    rfidTake: () => ipc([]),
+    rfidAck: () => ipc(undefined),
+    rfidArchive: () => ipc(undefined),
+    rfidSettings: () => ipc(defaultRfidSettings()),
+    rfidSaveSettings: () => ipc(undefined),
+    rfidConfigure: () => Promise.reject(new Error("no reader in this test")),
+    rfidPushKey: () => Promise.reject(new Error("no reader in this test")),
   };
 }
 
