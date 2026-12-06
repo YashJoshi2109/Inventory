@@ -107,6 +107,19 @@ export function MobileNav() {
               </div>
 
               <div className="px-3 pb-4 space-y-2 overflow-y-auto" style={{ maxHeight: "calc(70vh - 60px)" }}>
+                {/* AI copilot rate limit. It used to sit in the bottom bar as an
+                    absolutely positioned pill, where it covered the Home label
+                    on phones; here it has a row of its own. */}
+                {chatRateLimit && (
+                  <p
+                    className="px-1 text-[11px]"
+                    style={{ color: "var(--text-muted)" }}
+                    data-testid="ai-rate-limit"
+                  >
+                    AI copilot: {chatRateLimit.remaining} of {chatRateLimit.limit} requests left
+                    {chatRateLimit.window_seconds === 60 ? " this minute" : ` in this ${chatRateLimit.window_seconds} s window`}
+                  </p>
+                )}
                 {/* Smart Scan */}
                 <button
                   type="button"
@@ -439,20 +452,6 @@ export function MobileNav() {
 
   return (
     <SharedMobileNav
-      adornment={
-        /* AI rate limit indicator — tiny pill bottom-left */
-        <div
-          className="pointer-events-none absolute left-3 bottom-1 flex items-center gap-1 px-2 py-0.5 rounded-full"
-          style={{
-            fontSize: 9,
-            background: "rgba(var(--accent-rgb,37,99,235),0.08)",
-            border: "1px solid rgba(var(--accent-rgb,37,99,235),0.14)",
-            color: "var(--text-muted)",
-          }}
-        >
-          AI {chatRateLimit?.remaining ?? "?"}/{chatRateLimit?.limit ?? "?"}/min
-        </div>
-      }
       after={moreSheet}
     >
         {/* Left two items: Home, Items */}
