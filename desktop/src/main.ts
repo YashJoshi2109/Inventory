@@ -650,7 +650,14 @@ if (!app.requestSingleInstanceLock()) {
     reader = new ReaderHub(hubConfig(config, paths.data));
     (globalThis as Record<string, unknown>).__ledgerReader = reader;
     await reader.start();
-    app.on("before-quit", () => { void reader.stop(); });
+    // Quit waits for the reader: its open window is decided and queued, and
+    // the archive and outbox files are written, before the process exits.
+    let readerStopped = false;
+    app.on("before-quit", (event) => {
+      if (readerStopped) return;
+      event.preventDefault();
+      void reader.stop().finally(() => { readerStopped = true; app.quit(); });
+    });
     powerMonitor.on("resume", () => cloud.tick());
     updates = new UpdateChecker({
       settings: { get: (k) => config.getIn("updates", k), set: (e) => config.setIn("updates", e) },

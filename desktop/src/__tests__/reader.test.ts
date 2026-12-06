@@ -3,7 +3,7 @@
  * hub's windowing into the outbox, the raw day files, liveness, and an LLRP
  * reader (the simulated R700) feeding the same engine.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -148,6 +148,84 @@ describe("hub", () => {
     await sim.stop();
     await waitFor(() => h.status().sources[1].state !== "online");
     expect(h.status().live).toBe(false);
+  });
+});
+
+describe("hub: reconfigure, stop and growth (review findings 1, 9, 10)", () => {
+  async function pushThreeWindows(post: (p: string, b: unknown) => Promise<Response>) {
+    for (let i = 0; i < 3; i++) expect((await post("/api/read", { epc: EPC, antenna: 2, rssi: -48, count: 5 })).status).toBe(200);
+  }
+
+  it("a reconfigure never duplicates the entries waiting in the outbox", async () => {
+    const { h, post, clock } = await hub();
+    await pushThreeWindows(post);
+    clock.ms += 3000;
+    h.closeWindow();
+    await h.idle();
+    expect(h.take().map((t) => t.id)).toEqual([1]);
+    await h.reconfigure(h.config());
+    await h.reconfigure(h.config());
+    expect(h.take().map((t) => t.id)).toEqual([1]);
+  });
+
+  it("with the same settings the engine carries on: a present tag neither re-appears nor is lost", async () => {
+    const { h, post, clock } = await hub();
+    await pushThreeWindows(post);
+    clock.ms += 3000;
+    h.closeWindow();
+    await h.reconfigure({ ...h.config(), push: { ...h.config().push } });
+    await h.idle();
+    expect(h.take().map((t) => t.kind === "observation" ? t.fields.notes : t.kind)).toEqual(["appeared"]);
+    expect(h.status().tagsPresent).toBe(1);
+  });
+
+  it("a new antenna map reports every present tag lost, then hears afresh", async () => {
+    const { h, post, clock } = await hub();
+    await pushThreeWindows(post);
+    clock.ms += 3000;
+    h.closeWindow();
+    const cfg = h.config();
+    await h.reconfigure({ ...cfg, settings: { ...cfg.settings, antennaMap: { 2: "LOC-ZONE-D" } } });
+    await h.idle();
+    expect(h.take().map((t) => t.kind === "observation" ? `${t.fields.notes}:${t.fields.location_context}` : t.kind))
+      .toEqual(["appeared:LOC-ZONE-B", "lost:"]);
+  });
+
+  it("stop closes the open window, so reads already taken in are decided", async () => {
+    const { h, post, clock } = await hub();
+    await pushThreeWindows(post);
+    clock.ms += 1000;
+    await h.stop();
+    expect(h.take().map((t) => t.kind === "observation" ? t.fields.notes : t.kind)).toEqual(["appeared"]);
+  });
+
+  it("an LLRP reader is paused, honestly, while the outbox is full", async () => {
+    type Opts = Parameters<NonNullable<ReaderHubDeps["llrp"]>>[0];
+    let feed: Opts["onReads"] = () => undefined;
+    const fake = (o: Opts) => {
+      feed = o.onReads;
+      return {
+        start: () => undefined, stop: async () => undefined,
+        status: () => ({ state: "online" as const, reason: "connected", reports: 0, reads: 0, skipped: 0, lastReportMs: null, connectedAtMs: 0 }),
+      };
+    };
+    const { h } = await hub({ push: { enabled: false, port: 0, key: KEY }, llrp: { host: "reader.local", port: 5084, antennas: [0] } }, fake);
+    const busy = vi.spyOn(h, "busy").mockReturnValue(true);
+    feed([{ epc: EPC, antenna: "1", rssi: -45, count: 7, readerId: "r", tsMs: null }]);
+    expect(h.status().readsSeen).toBe(0);
+    expect(h.status().sources[1].reason).toMatch(/paused: 7 reads dropped/);
+    busy.mockRestore();
+  });
+
+  it("archives a large batch spread over days in linear time", async () => {
+    const { h, dir } = await hub({ push: { enabled: false, port: 0, key: KEY } });
+    const rows = Array.from({ length: 150_000 }, (_, i) => ({
+      datetime_utc: `2026-12-0${1 + (i % 3)}T10:00:00Z`, epc: EPC, antenna: "1", rssi_dbm: "-50", reader_id: "r", source: "import", tid: "", count: "1",
+    }));
+    const started = performance.now();
+    await h.archive(rows);
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(readdirSync(join(dir, "raw_rfid")).sort()).toEqual(["INVTEST_20261201.csv", "INVTEST_20261202.csv", "INVTEST_20261203.csv"]);
   });
 });
 

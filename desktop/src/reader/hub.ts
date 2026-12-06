@@ -39,6 +39,12 @@ export const OUTBOX_LIMIT = 20_000;
 /** Most entries handed to the page per take, so one call stays small. */
 export const TAKE_LIMIT = 2_000;
 const MINUTE_MS = 60_000;
+/**
+ * Tags sent with each status (present ones first). The page polls every
+ * second; a busy portal can track thousands, and the live table needs the
+ * ones in range, not every tag the reader has ever heard.
+ */
+export const STATUS_TAGS_LIMIT = 300;
 
 export interface ReaderHubConfig {
   deviceId: string;
@@ -76,6 +82,10 @@ export class ReaderHub {
   private refusedCount = 0;
   private recent: { ms: number; n: number }[] = [];
   private outboxError: string | null = null;
+  /** The outbox is read from disk once per process; a reconfigure keeps what memory holds. */
+  private loaded = false;
+  /** LLRP reads dropped because the archive or the outbox could not take more. */
+  private llrpDropped = 0;
 
   constructor(cfg: ReaderHubConfig, deps: ReaderHubDeps = {}) {
     this.cfg = cfg;
@@ -93,7 +103,10 @@ export class ReaderHub {
   private map(): AntennaMap { return this.cfg.settings.antennaMap; }
 
   async start(): Promise<void> {
-    await this.outbox.load();
+    if (!this.loaded) {
+      await this.outbox.load();
+      this.loaded = true;
+    }
     this.timer = setInterval(() => this.closeWindow(), this.cfg.settings.tuning.windowSeconds * 1000);
     await this.startSources();
   }
@@ -106,7 +119,7 @@ export class ReaderHub {
           reads: (reads) => this.ingestPushed(reads),
           scan: (value, handheld) => this.queueScan(value, handheld),
           heartbeat: () => { this.pushLastMs = this.now(); },
-          busy: () => this.raw.backlog() > RAW_BACKLOG_LIMIT || this.outbox.size() > OUTBOX_LIMIT,
+          busy: () => this.busy(),
           live: () => this.isLive(),
           refused: (n) => { this.refusedCount += n; },
         },
@@ -128,18 +141,39 @@ export class ReaderHub {
     this.llrp = null;
   }
 
+  /** True when the archive or the outbox cannot take more right now. */
+  busy(): boolean {
+    return this.raw.backlog() > RAW_BACKLOG_LIMIT || this.outbox.size() > OUTBOX_LIMIT;
+  }
+
+  /**
+   * Stop every source, then close the open window so reads already taken in
+   * are decided and queued rather than dropped, and wait for the files.
+   */
   async stop(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     await this.stopSources();
+    this.closeWindow();
     await Promise.all([this.raw.idle(), this.outbox.idle()]);
   }
 
-  /** Apply new settings or sources. The engine restarts: a new antenna map means new zones. */
+  /**
+   * Apply new settings or sources. With the same antenna map and tuning the
+   * engine carries on, so tags already present neither re-appear nor miss
+   * their lost. With a new map or tuning, every present tag is reported lost
+   * now and the new engine reports what it hears afresh: honest rows, rather
+   * than zones a new map may not have.
+   */
   async reconfigure(next: ReaderHubConfig): Promise<void> {
     await this.stop();
+    const sameEngine = JSON.stringify(next.settings) === JSON.stringify(this.cfg.settings);
     this.cfg = next;
-    this.engine = this.newEngine();
+    if (!sameEngine) {
+      const released = this.engine.release(this.now());
+      if (released.length) this.enqueue(released.map((o) => ({ kind: "observation" as const, fields: observationFields(o) })));
+      this.engine = this.newEngine();
+    }
     this.pushLastMs = null;
     await this.start();
   }
@@ -176,7 +210,16 @@ export class ReaderHub {
     this.ingest(reads, "push");
   }
 
+  /**
+   * A fixed reader cannot be told to slow down, so while the archive or the
+   * outbox is full its reads are dropped and counted, and the status says so.
+   * The outbox fills when nobody is signed in to write its rows.
+   */
   private ingestLlrp(reads: LiveRead[]): void {
+    if (this.busy()) {
+      this.llrpDropped += reads.reduce((s, r) => s + r.count, 0);
+      return;
+    }
     this.ingest(reads.map((r) => ({ ...r, tid: "" })), "llrp");
   }
 
@@ -225,8 +268,11 @@ export class ReaderHub {
     const id = this.cfg.llrp.host ? `${this.cfg.llrp.host}:${this.cfg.llrp.port || DEFAULT_LLRP_PORT}` : "";
     if (!this.llrp) return { kind: "llrp", id, state: "off", reason: "no llrp_host configured", lastReadUtc: null, reads: 0 };
     const s = this.llrp.status();
+    const paused = this.busy()
+      ? `; paused: ${this.llrpDropped} reads dropped while ${this.outbox.size()} rows wait for someone to sign in and write them`
+      : "";
     return {
-      kind: "llrp", id, state: s.state, reason: s.reason,
+      kind: "llrp", id, state: s.state, reason: s.reason + paused,
       lastReadUtc: s.lastReportMs === null ? null : isoUtc(s.lastReportMs), reads: s.reads,
     };
   }
@@ -245,7 +291,7 @@ export class ReaderHub {
       sources: errors.length
         ? sources.map((s) => (s.state === "online" ? { ...s, reason: `${s.reason}; ${errors.join("; ")}` } : s))
         : sources,
-      tags: this.engine.snapshot(),
+      tags: this.engine.snapshot().slice(0, STATUS_TAGS_LIMIT),
       readsLastMinute: this.recent.filter((r) => now - r.ms <= MINUTE_MS).reduce((s, r) => s + r.n, 0),
       windowsClosed: stats.windowsClosed,
       readsSeen: stats.readsSeen,
