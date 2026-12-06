@@ -1,5 +1,5 @@
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { LayoutDashboard, Package, QrCode, Bell, BrainCircuit, MapPin, MoreHorizontal, LogOut, Settings, Camera, Shield, MessageSquareHeart, Upload } from "lucide-react";
+import { LayoutDashboard, Package, QrCode, Bell, BrainCircuit, MapPin, MoreHorizontal, LogOut, Settings, Camera, Shield, MessageSquareHeart, Upload, Download } from "lucide-react";
 import { clsx } from "clsx";
 import {
   MobileNav as SharedMobileNav, MobileNavItemBody, MobileNavFabBody, mobileNavItemClassName,
@@ -354,6 +354,37 @@ export function MobileNav() {
                     </div>
                   </button>
                 )}
+
+                {/* Get the app: the public download page */}
+                <button
+                  type="button"
+                  onClick={() => navigate("/download")}
+                  className="w-full flex items-center gap-3 px-3 py-3 rounded-2xl text-left transition-all duration-150"
+                  style={{
+                    background: "rgba(var(--accent-rgb,37,99,235),0.04)",
+                    border: "1px solid var(--border-card)",
+                  }}
+                  onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(var(--accent-rgb,37,99,235),0.08)")}
+                  onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(var(--accent-rgb,37,99,235),0.04)")}
+                >
+                  <div
+                    className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
+                    style={{
+                      background: "rgba(var(--accent-rgb,37,99,235),0.08)",
+                      border: "1px solid rgba(var(--accent-rgb,37,99,235),0.18)",
+                    }}
+                  >
+                    <Download size={18} aria-hidden="true" style={{ color: "var(--accent)" }} />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-semibold truncate" style={{ color: "var(--text-primary)" }}>
+                      Get the app
+                    </p>
+                    <p className="text-xs truncate" style={{ color: "var(--text-muted)" }}>
+                      Desktop program and phone app
+                    </p>
+                  </div>
+                </button>
 
                 {/* Settings */}
                 <button

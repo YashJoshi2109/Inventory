@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, Navigate } from "react-router-dom";
+import { useNavigate, Navigate, Link } from "react-router-dom";
 import {
   Fingerprint, Plus, Trash2, Sun, Moon, Shield, LogOut,
   ChevronRight, CheckCircle2, AlertCircle, Loader2,
   Smartphone, KeyRound, Monitor, Key, User2, Mail,
-  AtSign, ShieldCheck, Cpu, Usb, Wifi
+  AtSign, ShieldCheck, Cpu, Usb, Wifi, Download
 } from "lucide-react";
 import { clsx } from "clsx";
 import { startRegistration } from "@simplewebauthn/browser";
@@ -877,6 +877,18 @@ export function Settings() {
               {user.email_verified ? "Verified" : "Pending"}
             </div>
           </div>
+        </Section>
+
+        {/* ── Apps ── */}
+        <Section title="Get the app" subtitle="Desktop program for Windows and Mac, phone app for Android and iPhone" icon={Download} accent="#3b82f6">
+          <Link
+            to="/download"
+            className="flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm font-semibold transition-opacity hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            style={{ background: "rgba(var(--accent-rgb,37,99,235),0.06)", border: "1px solid var(--border-card)", color: "var(--accent-text, var(--accent))" }}
+          >
+            Open the download page
+            <ChevronRight size={16} aria-hidden="true" />
+          </Link>
         </Section>
 
         {/* ── Account ── */}
