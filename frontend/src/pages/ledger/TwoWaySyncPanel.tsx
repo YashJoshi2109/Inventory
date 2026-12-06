@@ -10,6 +10,7 @@ import {
   apiDetail, syncApi, type IngestReport, type Review, type ReviewEvent,
 } from "@/api/ledger";
 import { INGEST_QUERY_KEY } from "@/components/layout/TwoWaySyncControl";
+import { Modal } from "@/components/ui/Modal";
 import { MODE_LABEL, MODE_MEANING, REVIEW_TITLE, reviewActions, sinceLabel } from "@/lib/twoWaySync";
 
 const REVIEWS_KEY = ["ledger-reviews"] as const;
@@ -186,6 +187,8 @@ function ReviewList() {
 function ReviewRow({ review }: { review: Review }) {
   const qc = useQueryClient();
   const [keep, setKeep] = useState(review.events[0]?.event_id ?? "");
+  // Keeping one side and voiding both append rows every device obeys: asked first.
+  const [asking, setAsking] = useState<"keep" | "void" | null>(null);
   const done = (msg: string) => {
     toast.success(msg);
     void qc.invalidateQueries({ queryKey: REVIEWS_KEY });
@@ -204,6 +207,35 @@ function ReviewRow({ review }: { review: Review }) {
 
   return (
     <li className="p-4 sm:p-5 space-y-3" data-testid="review" data-kind={review.kind}>
+      <Modal
+        open={asking !== null}
+        onClose={() => setAsking(null)}
+        title={asking === "keep" ? "Keep this one and void the others?" : "Void on every device?"}
+        size="sm"
+        footer={(
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="secondary" size="touch" onClick={() => setAsking(null)}>Cancel</Button>
+            <Button size="touch" variant={asking === "void" ? "danger" : "primary"}
+                    onClick={() => {
+                      const what = asking;
+                      setAsking(null);
+                      if (what === "keep") resolve.mutate();
+                      else dismiss.mutate(true);
+                    }}>
+              {asking === "keep" ? "Keep it" : "Void them"}
+            </Button>
+          </div>
+        )}
+      >
+        <p className="text-sm" style={{ color: "var(--text-primary)" }}>
+          {asking === "keep"
+            ? `${keep} stays. The other ${review.events.length - 1} scan(s) are voided on every phone and computer, and what the cloud applied of them is undone.`
+            : `The ${review.events.length} scan(s) here are voided on every phone and computer at their next sync.`}
+        </p>
+        <p className="text-sm mt-2" style={{ color: "var(--text-secondary)" }}>
+          Void rows are permanent: the ledger is append-only, so a mistake is fixed with another correction.
+        </p>
+      </Modal>
       <div className="flex flex-wrap items-baseline gap-2">
         <h3 className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>{REVIEW_TITLE[review.kind]}</h3>
         {review.item && (
@@ -231,7 +263,7 @@ function ReviewRow({ review }: { review: Review }) {
       </fieldset>
       <div className="flex flex-wrap gap-2">
         {actions.includes("keep") && (
-          <Button size="touch" loading={resolve.isPending} disabled={busy || !keep} onClick={() => resolve.mutate()}>
+          <Button size="touch" loading={resolve.isPending} disabled={busy || !keep} onClick={() => setAsking("keep")}>
             Keep the selected one
           </Button>
         )}
@@ -246,7 +278,7 @@ function ReviewRow({ review }: { review: Review }) {
           </Button>
         )}
         {actions.includes("void") && (
-          <Button size="touch" variant="danger" disabled={busy} onClick={() => dismiss.mutate(true)}>
+          <Button size="touch" variant="danger" disabled={busy} onClick={() => setAsking("void")}>
             Void on every device
           </Button>
         )}

@@ -64,8 +64,10 @@ export function Modal({ open, onClose, title, size = "md", children, footer }: M
                 style={{ borderBottom: "1px solid var(--border-card)" }}>
                 <h2 className="text-lg font-semibold" style={{ color: "var(--text-primary)" }}>{title}</h2>
                 <button
+                  type="button"
                   onClick={onClose}
-                  className="p-1.5 rounded-lg surface-hover transition-colors"
+                  aria-label="Close"
+                  className="p-1.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg surface-hover transition-colors"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   <X size={18} />

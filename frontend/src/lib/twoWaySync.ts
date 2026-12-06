@@ -77,6 +77,7 @@ export const REVIEW_TITLE: Record<ReviewKind, string> = {
   retired_item: "Item retired in the cloud",
   id_collision: "Item id used twice",
   possible_duplicate: "Maybe the same item",
+  foreign_item: "A device changing a cloud item",
   malformed: "Row could not be read",
   unsupported: "Needs a person",
   reversal_blocked: "Cannot be undone",

@@ -43,13 +43,14 @@ function AdminControl({ variant }: { variant: "bar" | "sheet" }) {
   const descId = useId();
   const radios = useRef<Partial<Record<IngestMode, HTMLButtonElement | null>>>({});
   const [confirming, setConfirming] = useState(false);
+  const [withHistory, setWithHistory] = useState(false);
   const { data, isLoading, isError } = useQuery({
     queryKey: INGEST_QUERY_KEY,
     queryFn: syncApi.ingestState,
     refetchInterval: REFRESH_MS,
   });
   const save = useMutation({
-    mutationFn: syncApi.setIngestMode,
+    mutationFn: ({ mode, history }: { mode: IngestMode; history: boolean }) => syncApi.setIngestMode(mode, history),
     onSuccess: (next: IngestState) => {
       qc.setQueryData(INGEST_QUERY_KEY, next);
       toast.success(changedMessage(next.mode));
@@ -69,7 +70,7 @@ function AdminControl({ variant }: { variant: "bar" | "sheet" }) {
       return;
     }
     if (needsConfirmation(mode, next)) { setConfirming(true); return; }
-    save.mutate(next);
+    save.mutate({ mode: next, history: false });
   }
 
   function onKey(e: KeyboardEvent<HTMLDivElement>) {
@@ -150,7 +151,7 @@ function AdminControl({ variant }: { variant: "bar" | "sheet" }) {
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="secondary" size="touch" onClick={() => setConfirming(false)}>Keep it {MODE_LABEL[mode].toLowerCase()}</Button>
           <Button size="touch" loading={save.isPending}
-                  onClick={() => { setConfirming(false); save.mutate("on"); }}>
+                  onClick={() => { setConfirming(false); save.mutate({ mode: "on", history: withHistory }); }}>
             Turn on
           </Button>
         </div>
@@ -162,6 +163,18 @@ function AdminControl({ variant }: { variant: "bar" | "sheet" }) {
         registered offline are added. Anything the cloud cannot decide waits on the Ledger page for review.
         {data?.last_dry_run ? ` The last dry run would have applied ${data.last_dry_run.applied} and held ${data.last_dry_run.held}.` : ""}
       </p>
+      {data && !data.started && data.history_rows > 0 && (
+        <label className="mt-3 flex items-start gap-3 min-h-[44px] text-sm" style={{ color: "var(--text-primary)" }}>
+          <input type="checkbox" className="mt-1 w-5 h-5" checked={withHistory}
+                 onChange={(e) => setWithHistory(e.target.checked)} />
+          <span>
+            Also apply the {data.history_rows} scan(s) recorded before now.
+            <span className="block text-xs" style={{ color: "var(--text-secondary)" }}>
+              Left unticked, two-way sync starts with the next scan; the earlier ones stay on the Ledger page.
+            </span>
+          </span>
+        </label>
+      )}
     </Modal>
   );
 
