@@ -32,7 +32,7 @@ gcloud run deploy inventory-backend \
   --timeout=300 \
   --concurrency=80 \
   --command="sh" \
-  --args="-c,alembic upgrade head; uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1" \
+  --args="-c,alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1" \
   --set-env-vars="DATABASE_SSL=true,GCS_BUCKET_NAME=sierlab-inv-uploads,ENVIRONMENT=production,POSTGRES_HOST=$POSTGRES_HOST,POSTGRES_PORT=$POSTGRES_PORT,POSTGRES_DB=$POSTGRES_DB,POSTGRES_USER=$POSTGRES_USER,WEBAUTHN_RP_ID=inventory-brown-beta.vercel.app,WEBAUTHN_ORIGINS=https://inventory-brown-beta.vercel.app,CORS_ORIGINS=[\"https://inventory-brown-beta.vercel.app\"],CORS_ORIGIN_REGEX=^https://.*\.vercel\.app$,GEMINI_API_KEY=$GEMINI_API_KEY,GEMINI_CHAT_MODEL=gemini-2.0-flash,GEMINI_VISION_MODEL=gemini-2.0-flash,GEMINI_VISION_FALLBACK_MODELS_RAW=gemini-1.5-flash,SECRET_KEY=$SECRET_KEY,POSTGRES_PASSWORD=$POSTGRES_PASSWORD,OPENROUTER_API_KEY=$OPENROUTER_API_KEY,OPENROUTER_MODEL=$OPENROUTER_MODEL,BREVO_API_KEY=$BREVO_API_KEY,BREVO_SENDER_EMAIL=$BREVO_SENDER_EMAIL,BREVO_SENDER_NAME=SEAR Lab Inventory,RESEND_API_KEY=$RESEND_API_KEY,RESEND_FROM_EMAIL=$RESEND_FROM_EMAIL,RESEND_ENABLE_TRANSFER=true,SMTP_ENABLED=false,MQTT_ENABLED=true,MQTT_BROKER_HOST=$MQTT_BROKER_HOST,MQTT_BROKER_PORT=$MQTT_BROKER_PORT,MQTT_USERNAME=$MQTT_USERNAME,MQTT_PASSWORD=$MQTT_PASSWORD,MQTT_USE_TLS=true,MQTT_QOS=1,MQTT_TOPIC_PREFIX=searlab/inventory,UPLOAD_DIR=/tmp/uploads,BARCODE_DIR=/tmp/uploads/barcodes,AI_ANOMALY_DETECTION_ENABLED=true,AI_FORECAST_ENABLED=true,ALERT_EMAIL_ENABLED=false"
 
 echo ""
