@@ -10,6 +10,13 @@ that carry meaning. Blank columns are omitted below.
 `event_id`, `device_id`, `seq` and `datetime_utc` are filled by the store on
 every event row (`event_id = device_id-seq`, seq zero-padded to six), and
 `event_id` and `datetime_utc` on every item row (`event_id = <device>-I-seq`).
+One exception: an `observation` row's `datetime_utc` is its `window_end_utc`,
+when it happened, not when it was written, so an imported file or a reader
+outbox drained after a restart never outranks a newer scan in the
+deterministic order. A row that pairs with another (an item row and its
+`retire`/`restore`/`relabel` command) is written in the same transaction.
+`avg_rssi_dbm` (one place) and `confidence` (two) are rounded as the
+reference's f-strings round: on the exact value, ties to even.
 
 ## Item master (`items_<device>.csv`)
 
@@ -38,7 +45,7 @@ mint the same id. Rows written before this change keep their `ITM-NNNN` ids.
 | Cycle count scan | `gtin` / `epc` | the scanned code | the counted place | `count` | `user` (unchanged) |
 | Missing verdict | `command` | item_id | the counted place | `missing` | `user`; `notes = not scanned in the cycle count started <utc>` |
 | Cycle count end | `command` | `CMD-DONE` | the counted place | `done` | `user`; `notes = <n> counted; <m> missing` |
-| Handheld scan (bridge `/api/scan`) | `epc` / `gtin` | the code | from the armed place, as any scan | `place`, `checkout`, ... as any scan | `user`, `reader_id`, `antenna_id`, `avg_rssi_dbm` (1 dp), `read_count`, `window_start_utc`, `window_end_utc`; `notes = tid=<TID>` when given |
+| Handheld scan (bridge `/api/scan`) | `epc` / `gtin` | the code | from the place armed on that handheld (each reader id is its own station, apart from the keyboard's) | `place`, `checkout`, ... as any scan | `user`, `reader_id`, `antenna_id`, `avg_rssi_dbm` (1 dp), `read_count`, `window_start_utc`, `window_end_utc`; `notes = tid=<TID>` when given |
 | RFID appeared / moved / lost (live reader) | `observation` | EPC | zone code (`LOC-...`); `antenna-<n>` for an unmapped antenna; blank when lost | | `user` blank, `reader_id`, `antenna_id`, `avg_rssi_dbm` (blank when lost), `read_count`, `window_start_utc`, `window_end_utc`, `confidence` (0..1, 2 dp), `notes = appeared` / `moved` / `lost` |
 | RFID import, ItemTest | `observation` | EPC | zone from the antenna map, or the zone the operator chose | | as above, `user` = the operator, `reader_id` = the handheld (default `impinj-itemtest`), window stamps from the file |
 | RFID import, Zebra summary | `observation` | EPC | the zone the operator chose | | `user` = operator, `reader_id` default `zebra-mc3300r`, `read_count` = the file's COUNT, `antenna_id` blank, `notes = batch:zebra` |
@@ -59,4 +66,6 @@ nothing.
   (manual section 2.4).
 - Item photos taken on a phone: that phone's IndexedDB only.
 - The live reader's window state, and the desktop's outbox
-  (`data/rfid_outbox.jsonl`) of rows the page has not yet written.
+  (`data/rfid_outbox.jsonl`) of rows the page has not yet written. The page
+  records the last outbox id it wrote in the same IndexedDB transaction as
+  the rows, so a redelivered entry is skipped rather than written twice.
