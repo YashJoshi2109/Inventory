@@ -67,6 +67,11 @@ export interface LedgerStore {
   appendItem(input: NewItem): Promise<ItemRow>;
   appendEvent(input: NewEvent): Promise<EventRow>;
   /**
+   * Several events in one transaction, with consecutive seq numbers in input
+   * order. A batch import or a reader's observations land all or nothing.
+   */
+  appendEvents(inputs: readonly NewEvent[]): Promise<EventRow[]>;
+  /**
    * Merge rows in from another source (CSV on disk, or later a cloud pull).
    * Exact duplicates are skipped. An event_id carrying a different payload is
    * reported as a collision and NOT written — deciding what it means is the

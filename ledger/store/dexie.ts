@@ -125,6 +125,24 @@ export class DexieLedgerStore implements LedgerStore {
     });
   }
 
+  async appendEvents(inputs: readonly NewEvent[]): Promise<EventRow[]> {
+    if (!inputs.length) return [];
+    const owner = this.deviceId;
+    const stamp = this.now();
+    return this.db.transaction("rw", this.db.events, async () => {
+      const first = await this.peekNextSeq("events", owner);
+      const records = inputs.map((input, i) => {
+        const seq = first + i;
+        const row = normalizeEventRow(blankEventRow({
+          ...input, event_id: formatEventId(owner, seq), device_id: owner, seq: String(seq), datetime_utc: stamp,
+        }));
+        return { event_id: row.event_id, owner, seqNum: seq, row };
+      });
+      await this.db.events.bulkAdd(records);
+      return records.map((r) => r.row);
+    });
+  }
+
   async importRows(rows: { items?: ItemRow[]; events?: EventRow[] }): Promise<ImportOutcome> {
     const out: ImportOutcome = { itemsAdded: 0, eventsAdded: 0, duplicatesSkipped: 0, collisions: [] };
 

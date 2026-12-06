@@ -84,6 +84,12 @@ export class MemoryLedgerStore implements LedgerStore {
     return row;
   }
 
+  async appendEvents(inputs: readonly NewEvent[]): Promise<EventRow[]> {
+    const out: EventRow[] = [];
+    for (const input of inputs) out.push(await this.appendEvent(input));
+    return out;
+  }
+
   async importRows(rows: { items?: ItemRow[]; events?: EventRow[] }): Promise<ImportOutcome> {
     const out: ImportOutcome = {
       itemsAdded: 0, eventsAdded: 0, duplicatesSkipped: 0, collisions: [],
