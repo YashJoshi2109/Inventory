@@ -139,6 +139,10 @@ jobs:
     name: ${{ needs.plan.outputs.publish == 'true' && 'manifest and publish' || 'manifest (dry run, no upload)' }}
     needs: [plan, build]
     runs-on: ubuntu-latest
+    # The Google Cloud key lives in the production-backend environment (the
+    # same one the backend deploy uses); the repository-level secret of the
+    # same name is empty, so without this the upload cannot authenticate.
+    environment: production-backend
     permissions:
       contents: write
     env:
