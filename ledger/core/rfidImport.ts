@@ -152,6 +152,68 @@ export function parseBatch(text: string): BatchParse {
   };
 }
 
+// -- handheld scan metadata ------------------------------------------------
+
+/**
+ * What a handheld reader (the RP902 bridge) knows about one trigger pull,
+ * kept on the scan row instead of being dropped (requirements gap 9). Every
+ * field is optional; any that is present is checked, and a bad one refuses the
+ * scan rather than writing a column nobody can trust.
+ */
+export interface HandheldFields {
+  reader_id?: string;
+  antenna_id?: string | number;
+  /** The tag's TID. The contract has no column for it, so it is written as `tid=` in notes. */
+  tid?: string;
+  avg_rssi_dbm?: string | number;
+  read_count?: string | number;
+  window_start_utc?: string;
+  window_end_utc?: string;
+}
+
+const READER_ID = /^[A-Za-z0-9._:/-]{1,64}$/;
+const TID_HEX = /^[0-9A-F]{8,64}$/;
+
+/** HandheldFields as contract columns plus the notes fragment for the TID. Throws on a bad field. */
+export function handheldColumns(h: HandheldFields | undefined): { columns: Partial<Record<EventColumn, string>>; tidNote: string } {
+  if (!h) return { columns: {}, tidNote: "" };
+  const columns: Partial<Record<EventColumn, string>> = {};
+  const has = (v: unknown) => v !== undefined && v !== null && String(v).trim() !== "";
+  if (has(h.reader_id)) {
+    const r = String(h.reader_id).trim();
+    if (!READER_ID.test(r)) throw new Error(`reader_id '${r}' must be 1-64 letters, digits or . _ : / -`);
+    columns.reader_id = r;
+  }
+  if (has(h.antenna_id)) columns.antenna_id = normalizeAntenna(h.antenna_id ?? "");
+  if (has(h.avg_rssi_dbm)) {
+    const v = readRssi(String(h.avg_rssi_dbm).trim());
+    if (typeof v === "string") throw new Error(`avg_rssi_dbm: ${v}`);
+    columns.avg_rssi_dbm = v.toFixed(RSSI_DECIMALS);
+  }
+  if (has(h.read_count)) {
+    const n = Number(h.read_count);
+    if (!Number.isInteger(n) || n < 1) throw new Error(`read_count '${h.read_count}' must be a whole number of reads`);
+    columns.read_count = String(n);
+  }
+  const stamp = (name: "window_start_utc" | "window_end_utc") => {
+    if (!has(h[name])) return null;
+    const ms = parseReadTimestamp(String(h[name]));
+    if (!Number.isFinite(ms)) throw new Error(`${name} '${h[name]}' is not ISO-8601 with a time zone`);
+    columns[name] = isoUtc(ms);
+    return ms;
+  };
+  const start = stamp("window_start_utc");
+  const end = stamp("window_end_utc");
+  if (start !== null && end !== null && end < start) throw new Error("window_end_utc is before window_start_utc");
+  let tidNote = "";
+  if (has(h.tid)) {
+    const tid = String(h.tid).trim().toUpperCase();
+    if (!TID_HEX.test(tid)) throw new Error(`tid '${h.tid}' must be 8-64 hexadecimal digits`);
+    tidNote = `tid=${tid}`;
+  }
+  return { columns, tidNote };
+}
+
 // -- ledger rows -----------------------------------------------------------
 
 /** An event row's fields before the store gives it event_id, device_id, seq and datetime. */

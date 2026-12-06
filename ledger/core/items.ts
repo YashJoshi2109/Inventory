@@ -11,7 +11,7 @@
  * ordinary `command` event beside the item row, so they sync and are audited
  * like every other row without changing the contract's columns.
  */
-import type { ItemRow } from "./schema.ts";
+import type { ItemAction, ItemRow } from "./schema.ts";
 import type { EventFields } from "./rfidImport.ts";
 import type { Registry } from "./registry.ts";
 import { normalizeGtin, parseGs1 } from "./gs1.ts";
@@ -184,9 +184,9 @@ export function describeEpc(epc: string): string {
 // -- rows -----------------------------------------------------------------------
 
 /** An item row before the store gives it event_id and datetime_utc. */
-export type ItemFields = Omit<ItemRow, "event_id" | "datetime_utc">;
+export type ItemFields = Omit<ItemRow, "event_id" | "datetime_utc" | "action"> & { action: ItemAction };
 
-export function itemFields(itemId: string, action: ItemRow["action"], d: ItemDraft, user: string): ItemFields {
+export function itemFields(itemId: string, action: ItemAction, d: ItemDraft, user: string): ItemFields {
   return { item_id: itemId, action, description: d.description, category: d.category, gtin: d.gtin, serial_number: d.serial_number, epc: d.epc, user };
 }
 
