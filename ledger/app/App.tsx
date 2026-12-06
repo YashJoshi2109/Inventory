@@ -113,6 +113,17 @@ export function App() {
       setBootError(e instanceof Error ? e.message : String(e)));
   }, []);
 
+  // A deterministic readiness marker on <html>: "ready" once boot has finished
+  // and the first real screen has committed, "error" when boot failed. Tests
+  // and tools wait for it instead of guessing from the DOM, so nothing (an
+  // accessibility audit above all) runs against the loading screen by accident.
+  useEffect(() => {
+    const root = document.documentElement;
+    if (booted) root.dataset.appReady = "ready";
+    else if (bootError) root.dataset.appReady = "error";
+    return () => { delete root.dataset.appReady; };
+  }, [booted, bootError]);
+
   const refresh = useCallback(async () => {
     if (!booted) return;
     const [s, i, e, m] = await Promise.all([
@@ -199,8 +210,14 @@ export function App() {
   }
   if (!booted) {
     return (
-      <div aria-busy="true" aria-label="Starting">
-        <SkeletonApp />
+      // A generic <div> may not carry aria-label (axe aria-prohibited-attr), and
+      // the placeholder shapes say nothing to a screen reader. The words are a
+      // polite status message; the skeleton is decoration.
+      <div aria-busy="true">
+        <p role="status" className="sr-only">Starting the inventory ledger…</p>
+        <div aria-hidden="true">
+          <SkeletonApp />
+        </div>
       </div>
     );
   }
