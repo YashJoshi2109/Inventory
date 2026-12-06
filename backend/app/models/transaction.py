@@ -13,7 +13,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
-    BigInteger, Boolean, DateTime, ForeignKey, Integer, Numeric,
+    BigInteger, Boolean, DateTime, FetchedValue, ForeignKey, Integer, Numeric,
     String, Text, func, Index,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -71,11 +71,16 @@ class InventoryEvent(Base):
     # All three are filled by a BEFORE INSERT trigger (migration 013), not
     # here: InventoryEvent is constructed in six places and a seventh will be
     # added, so a rule the caller has to remember is a rule that gets missed
-    # exactly once. init=False/server-populated means SQLAlchemy must read
-    # them back after the insert.
-    device_id: Mapped[str] = mapped_column(String(32), nullable=False)
-    seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    event_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    # exactly once. FetchedValue() tells SQLAlchemy the database fills them,
+    # so it reads them back with RETURNING instead of leaving them unloaded -
+    # which under an async session raises on first access rather than
+    # lazily loading.
+    device_id: Mapped[str] = mapped_column(String(32), nullable=False,
+                                           server_default=FetchedValue())
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False,
+                                     server_default=FetchedValue())
+    event_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True,
+                                          server_default=FetchedValue())
 
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True

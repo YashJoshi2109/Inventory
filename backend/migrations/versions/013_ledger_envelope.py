@@ -7,7 +7,7 @@ mints them rather than the service layer.
 Ordering matters here and the steps are not interchangeable:
 
   1. create the identity table and generate this install's device_id
-  2. create the sequence
+  2. create the sequence, and the SQL function that formats an event_id
   3. add the three columns NULLABLE
   4. backfill existing rows
   5. advance the sequence past the backfilled values
@@ -65,8 +65,25 @@ def upgrade() -> None:
         ON CONFLICT (id) DO NOTHING
     """)
 
-    # ── 2. this install's counter ────────────────────────────────────────────
+    # ── 2. this install's counter, and the one SQL definition of the format ──
     op.execute(f"CREATE SEQUENCE IF NOT EXISTS {SEQ} AS bigint MINVALUE 1")
+    # Postgres lpad TRUNCATES a string longer than the width instead of
+    # lengthening it: lpad('1234567', 6, '0') is '123456'. Padding here is a
+    # minimum, as in ledger_envelope.format_event_id, so the width is widened
+    # to fit. Written once, as a function, so the backfill and the trigger
+    # cannot disagree and a test can compare it with the Python directly.
+    op.execute("""
+        CREATE OR REPLACE FUNCTION ledger_pad(n bigint, width integer)
+        RETURNS text LANGUAGE sql IMMUTABLE AS $$
+            SELECT lpad(n::text, greatest(width, length(n::text)), '0')
+        $$
+    """)
+    op.execute(f"""
+        CREATE OR REPLACE FUNCTION ledger_format_event_id(device text, seq bigint)
+        RETURNS text LANGUAGE sql IMMUTABLE AS $$
+            SELECT device || '-' || ledger_pad(seq, {PAD})
+        $$
+    """)
 
     # ── 3. columns, nullable for now ─────────────────────────────────────────
     op.add_column("inventory_events", sa.Column("device_id", sa.String(32), nullable=True))
@@ -81,7 +98,7 @@ def upgrade() -> None:
         UPDATE inventory_events e
            SET device_id = li.device_id,
                seq       = e.id,
-               event_id  = li.device_id || '-' || lpad(e.id::text, {PAD}, '0')
+               event_id  = ledger_format_event_id(li.device_id, e.id)
           FROM ledger_identity li
          WHERE li.id = 1
            AND e.event_id IS NULL
@@ -127,11 +144,10 @@ def upgrade() -> None:
                 NEW.seq := nextval('{SEQ}');
             END IF;
 
-            -- Composite key format, and it must match
-            -- app/core/ledger_envelope.py::format_event_id. A test asserts
-            -- that this trigger's output parses with that function.
+            -- Must match app/core/ledger_envelope.py::format_event_id; a
+            -- test compares the two across a range that crosses the pad width.
             IF NEW.event_id IS NULL OR NEW.event_id = '' THEN
-                NEW.event_id := NEW.device_id || '-' || lpad(NEW.seq::text, {PAD}, '0');
+                NEW.event_id := ledger_format_event_id(NEW.device_id, NEW.seq);
             END IF;
 
             RETURN NEW;
@@ -187,6 +203,8 @@ def downgrade() -> None:
     op.execute("DROP FUNCTION IF EXISTS inventory_event_append_only()")
     op.execute("DROP TRIGGER IF EXISTS trg_inventory_event_envelope ON inventory_events")
     op.execute("DROP FUNCTION IF EXISTS inventory_event_envelope()")
+    op.execute("DROP FUNCTION IF EXISTS ledger_format_event_id(text, bigint)")
+    op.execute("DROP FUNCTION IF EXISTS ledger_pad(bigint, integer)")
     op.drop_index("ix_inventory_events_merge_order", table_name="inventory_events")
     op.drop_constraint("uq_inventory_events_event_id", "inventory_events", type_="unique")
     op.drop_column("inventory_events", "event_id")

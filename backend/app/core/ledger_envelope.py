@@ -108,3 +108,47 @@ def merge_key(row) -> tuple:
     def get(name):
         return row[name] if isinstance(row, dict) else getattr(row, name)
     return (str(get("occurred_at")), str(get("device_id")), int(get("seq")))
+
+
+# ── Item identity ────────────────────────────────────────────────────────────
+#
+# AUTHORITY: sear-labs/raid-ledger-baseline, ledger.py - item_minter,
+# format_item_id, parse_item_id. The master ledger mints and reads these, so
+# this copy must agree with it string for string; the tests pin the same
+# literal ids the baseline's tests do. Migration 014 holds the SQL copy, and a
+# test compares it with this one across the pad width.
+#
+# The install's name is part of an item_id for the reason it is part of an
+# event_id: a counter nobody owns gets used by everybody. The baseline minted
+# ITM-0001 on two installs, and approving one replaced the other.
+
+ITEM_ID_PREFIX = "ITM"
+ITEM_ID_PAD = 4
+
+
+def item_minter(device_id: str) -> str:
+    """The install's part of an item_id: FA7535 for INV-FA7535.
+
+    A hand-set device_id without the INV- prefix (INV01) is used whole.
+    """
+    d = (device_id or "").strip().upper()
+    if not d:
+        raise ValueError("an item_id needs the install that minted it")
+    return d[len("INV-"):] if d.startswith("INV-") and len(d) > len("INV-") else d
+
+
+def format_item_id(device_id: str, n: int) -> str:
+    """ITM-<minter>-<n>. Padding is a minimum, not a ceiling."""
+    if n < 1:
+        raise ValueError(f"item numbers start at 1, got {n}")
+    return f"{ITEM_ID_PREFIX}-{item_minter(device_id)}-{n:0{ITEM_ID_PAD}d}"
+
+
+def parse_item_id(item_id: str) -> Optional[tuple[str, int]]:
+    """-> (minter, n), with minter "" for a legacy ITM-0001; None if not an id."""
+    s = (item_id or "").strip()
+    head, _, tail = s.rpartition("-")
+    if not tail.isdigit() or not (head == ITEM_ID_PREFIX
+                                  or head.startswith(ITEM_ID_PREFIX + "-")):
+        return None
+    return head[len(ITEM_ID_PREFIX) + 1:], int(tail)
