@@ -1367,7 +1367,10 @@ export class LedgerService {
         nowMs: this.nowMs(),
       },
     });
-    const stock = computeStock(items, events);
+    // Only the cloud counts units: its device id comes with the location
+    // catalog. Before the first catalog there is no trusted count at all.
+    const cloud = this.cloudChannel?.status().catalog?.cloud_device_id;
+    const stock = computeStock(items, events, { trustedDevices: cloud ? [cloud] : [] });
     return {
       rows: result.rows,
       conflicts: result.conflicts,

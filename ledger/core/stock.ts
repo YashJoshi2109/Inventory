@@ -49,6 +49,8 @@ export interface StockResult {
   byItem: Map<string, StockBalance>;
   /** Stock rows that could not be read, kept out and surfaced rather than guessed at. */
   malformed: EventRow[];
+  /** Stock rows from a device that does not count units, left out. */
+  ignored: EventRow[];
 }
 
 /** True when the row is a stock row (whatever its notes say). */
@@ -79,15 +81,27 @@ export function parseStockNotes(notes: string): Omit<StockBalance, "item_id" | "
   return { onHand, total: keys.get("total") ?? "", unit: keys.get("unit") ?? "" };
 }
 
-/** Every item's latest published balance. */
-export function computeStock(items: readonly ItemRow[], events: readonly EventRow[]): StockResult {
+export interface StockOptions {
+  /**
+   * Devices whose stock rows count: the cloud app, the only writer that
+   * counts units. A stock row from any other device is ignored (and reported
+   * in `ignored`), so no phone can pin a balance with a future-dated row.
+   */
+  trustedDevices: readonly string[];
+}
+
+/** Every item's latest published balance, from the trusted devices only. */
+export function computeStock(items: readonly ItemRow[], events: readonly EventRow[], opts: StockOptions): StockResult {
+  const trusted = new Set(opts.trustedDevices);
   const registry = buildRegistry(items);
   const ordered = sortEvents(events.map(normalizeEventRow));
   const { voided } = buildCorrections(ordered);
   const byItem = new Map<string, StockBalance>();
   const malformed: EventRow[] = [];
+  const ignored: EventRow[] = [];
   for (const row of ordered) {
     if (!isStockRow(row) || voided.has(row.event_id)) continue;
+    if (!trusted.has(row.device_id)) { ignored.push(row); continue; }
     const parsed = parseStockNotes(row.notes);
     const item = registry.resolve(row.value);
     if (!parsed || !item) { malformed.push(row); continue; }
@@ -96,7 +110,7 @@ export function computeStock(items: readonly ItemRow[], events: readonly EventRo
       datetime_utc: row.datetime_utc,
     });
   }
-  return { byItem, malformed };
+  return { byItem, malformed, ignored };
 }
 
 /** "3 on LOC-A1, 1 on LOC-B2" -- or with labels, when given. */
