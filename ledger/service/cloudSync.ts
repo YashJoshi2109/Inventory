@@ -71,12 +71,19 @@ interface Persisted {
   lastSyncedUtc: string | null;
   lastAttemptUtc: string | null;
   lastError: string | null;
+  /** The last sync that sent rows of this device, and how many the relay took. */
+  lastSentUtc: string | null;
+  lastSentRows: number;
+  /** The last sync that brought rows from other devices (the cloud included), and how many were new here. */
+  lastReceivedUtc: string | null;
+  lastReceivedRows: number;
   /** The cloud's places as last fetched, kept so they scan offline. */
   catalog: LocationCatalog | null;
 }
 
 const EMPTY: Persisted = {
   token: "", label: "", cursor: 0, lastSyncedUtc: null, lastAttemptUtc: null, lastError: null, catalog: null,
+  lastSentUtc: null, lastSentRows: 0, lastReceivedUtc: null, lastReceivedRows: 0,
 };
 
 class RelayError extends Error {
@@ -163,6 +170,10 @@ export class CloudSync implements CloudChannel {
       lastSyncedUtc: s.lastSyncedUtc,
       lastAttemptUtc: s.lastAttemptUtc,
       lastError: s.lastError,
+      lastSentUtc: s.lastSentUtc ?? null,
+      lastSentRows: s.lastSentRows ?? 0,
+      lastReceivedUtc: s.lastReceivedUtc ?? null,
+      lastReceivedRows: s.lastReceivedRows ?? 0,
       cursor: s.cursor,
       requests: this.requests,
       notice: this.notice,
@@ -327,7 +338,13 @@ export class CloudSync implements CloudChannel {
         if (e instanceof RelayError && e.status === 401) throw e;
       }
       report.ok = true;
-      this.save({ lastSyncedUtc: at, lastAttemptUtc: at, lastError: null });
+      const sent = report.pushed.items + report.pushed.events;
+      const received = report.imported.items + report.imported.events;
+      this.save({
+        lastSyncedUtc: at, lastAttemptUtc: at, lastError: null,
+        ...(sent > 0 ? { lastSentUtc: at, lastSentRows: sent } : {}),
+        ...(received > 0 ? { lastReceivedUtc: at, lastReceivedRows: received } : {}),
+      });
       return report;
     } catch (e) {
       const err = e instanceof RelayError ? e : new RelayError((e as Error).message, 0);

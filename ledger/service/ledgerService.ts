@@ -10,6 +10,7 @@
  * disagree about what a ledger means.
  */
 import { computeStatus, statusSnapshotRows, STATUS_SNAPSHOT_COLUMNS } from "../core/status.ts";
+import { computeStock } from "../core/stock.ts";
 import { buildCheckpoint } from "../core/sync.ts";
 import { toCsv } from "../core/csv.ts";
 import { EVENT_COLUMNS, ITEM_COLUMNS } from "../core/schema.ts";
@@ -845,12 +846,15 @@ export class LedgerService {
         rfidMinConfidence: this.config.rfidMinConfidence,
       },
     });
+    const stock = computeStock(items, events);
     return {
       rows: result.rows,
       conflicts: result.conflicts,
       unknownScans: result.unknownScans,
       malformedRows: result.malformed,
       nonContractEventTypes: result.stats.nonContractEventTypes,
+      stock: Object.fromEntries(stock.byItem),
+      malformedStockRows: stock.malformed,
       generatedAtMs: this.nowMs(),
     };
   }
