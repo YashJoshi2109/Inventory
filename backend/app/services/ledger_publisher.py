@@ -65,6 +65,7 @@ from app.models.ledger import LedgerDevice, LedgerLocationMap, LedgerOutbox, Led
 from app.models.location import Area, Location, LocationBarcode
 from app.models.transaction import InventoryEvent
 from app.models.user import User
+from app.schemas.transaction import LEDGER_SOURCE_PREFIX  # noqa: F401 -- re-exported for the ingester
 
 log = logging.getLogger(__name__)
 
@@ -78,9 +79,6 @@ EVENT_COLUMNS = (
     "reader_id", "antenna_id", "avg_rssi_dbm", "read_count",
     "window_start_utc", "window_end_utc", "confidence", "notes",
 )
-# Inventory events written from other devices' ledger rows carry a source
-# starting with this; they are never published back (no echo).
-LEDGER_SOURCE_PREFIX = "ledger"
 # The device that wrote an item row with no human behind it.
 CLOUD_USER = "cloud-app"
 ITEM_SEQ_WIDTH = 6
@@ -941,4 +939,5 @@ async def location_catalog(session: AsyncSession) -> dict[str, Any]:
             v = (value or "").strip().upper()
             if v and v != by_id[loc_id]:
                 aliases[v] = by_id[loc_id]
-    return {"locations": locations, "aliases": aliases}
+    # The one device whose stock rows a device believes (ledger/core/stock.ts).
+    return {"locations": locations, "aliases": aliases, "cloud_device_id": await cloud_device_id(session)}

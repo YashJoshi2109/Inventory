@@ -36,6 +36,7 @@ class IngestReportOut(BaseModel):
     started_at: str
     finished_at: str
     rows_seen: int
+    rows_total: int
     applied: int
     noop: int
     held: int
@@ -64,10 +65,14 @@ class IngestStateOut(BaseModel):
     last_dry_run: IngestReportOut | None
     open_reviews: int
     held_rows: int
+    started: bool
+    history_rows: int
 
 
 class SetMode(BaseModel):
     mode: Mode
+    # Only for the first switch to On: also apply the rows the relay already holds.
+    include_history: bool = False
 
 
 class RunIngest(BaseModel):
@@ -91,6 +96,7 @@ def _state_out(state: ledger_ingest.IngestState) -> IngestStateOut:
         last_run=IngestReportOut(**last) if last else None,
         last_dry_run=IngestReportOut(**state.last_dry_run) if state.last_dry_run else None,
         open_reviews=state.open_reviews, held_rows=state.held_rows,
+        started=state.started, history_rows=state.history_rows,
     )
 
 
@@ -107,7 +113,7 @@ async def put_ingest(body: SetMode, principal: PrincipalDep, session: DbSession)
     user = _require_admin(principal)
     _limit(admin_limiter, f"user:{user.id}")
     try:
-        state = await ledger_ingest.set_mode(session, body.mode, user)
+        state = await ledger_ingest.set_mode(session, body.mode, user, include_history=body.include_history)
     except IngestForcedOff as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return _state_out(state)
@@ -115,13 +121,13 @@ async def put_ingest(body: SetMode, principal: PrincipalDep, session: DbSession)
 
 @router.post("/cloud/ingest/run", response_model=IngestReportOut)
 async def run_ingest(body: RunIngest, principal: PrincipalDep, session: DbSession) -> IngestReportOut:
-    """Admin: ingest now. A dry run reports what would change and changes nothing."""
+    """Admin: ingest now. A dry run reports what would change and changes nothing. Audited."""
     user = _require_admin(principal)
     _limit(admin_limiter, f"user:{user.id}")
-    state = await ledger_ingest.ingest_state(session)
-    if not body.dry_run and state.mode is not Mode.ON:
-        raise HTTPException(status_code=409, detail=f"two-way sync is {state.mode.value}; only a dry run is allowed")
-    report = await ledger_ingest.ingest(session, dry_run=body.dry_run)
+    try:
+        report = await ledger_ingest.run_now(session, dry_run=body.dry_run, user=user)
+    except (IngestForcedOff, ReviewError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return IngestReportOut(**report.as_dict())
 
 
@@ -142,7 +148,7 @@ async def _review_action(principal: Principal,
     _limit(admin_limiter, f"user:{user.id}")
     try:
         return await action(user)
-    except ReviewError as exc:
+    except (ReviewError, IngestForcedOff) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 

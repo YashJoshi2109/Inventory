@@ -98,6 +98,9 @@ def upgrade() -> None:
         # The event a correction or confirmation names, so a target that
         # arrives after its correction is still corrected.
         sa.Column("target_event_id", sa.String(length=80), nullable=True),
+        # A return names the stock-out it brings back, so one stock-out is
+        # returned at most once and a return never invents stock.
+        sa.Column("returns_event_id", sa.String(length=80), nullable=True),
         sa.Column("occurred_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("command", sa.String(length=16), nullable=False, server_default=""),
         sa.Column("location_code", sa.String(length=64), nullable=False, server_default=""),
@@ -113,7 +116,18 @@ def upgrade() -> None:
             "outcome IN ('applied', 'noop', 'held', 'skipped', 'reversed', 'voided')", name="outcome"),
     )
     op.execute("CREATE INDEX ix_ledger_ingest_item_time ON ledger_ingest (item_id, occurred_at)")
-    op.execute("CREATE INDEX ix_ledger_ingest_held ON ledger_ingest (relay_id) WHERE outcome = 'held'")
+    op.execute("CREATE INDEX ix_ledger_ingest_held ON ledger_ingest (processed_at) WHERE outcome = 'held'")
+    op.execute("CREATE UNIQUE INDEX uq_ledger_ingest_returns ON ledger_ingest (returns_event_id) "
+               "WHERE returns_event_id IS NOT NULL AND outcome = 'applied'")
+    # Every inventory event undone by a void or a conflict resolution, once:
+    # the primary key is what stops a second void from undoing it again.
+    op.create_table(
+        "ledger_reversals",
+        sa.Column("target_event_id", sa.String(length=80), nullable=False),
+        sa.Column("reversal_event_id", sa.String(length=80), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.PrimaryKeyConstraint("target_event_id", name="pk_ledger_reversals"),
+    )
     op.execute("CREATE INDEX ix_ledger_ingest_target ON ledger_ingest (target_event_id) "
                "WHERE target_event_id IS NOT NULL")
     op.execute("CREATE INDEX ix_ledger_ingest_review ON ledger_ingest (review_id) WHERE review_id IS NOT NULL")
@@ -230,7 +244,13 @@ def _install_functions(two_way: bool) -> None:
                 RETURN NULL;
             END IF;
             IF EXISTS (SELECT 1 FROM items WHERE id = iid AND owner_id IS NULL) THEN
-                PERFORM ledger_outbox_enqueue('item', iid, 'stock', NULL);
+                -- DO UPDATE, not DO NOTHING: it waits for a delivery that has
+                -- claimed the pending row, and once that row is published it
+                -- owes a new one, so this change is never lost to the race.
+                INSERT INTO ledger_outbox (source, source_id, op)
+                VALUES ('item', iid, 'stock')
+                ON CONFLICT (source_id) WHERE op = 'stock' AND published_at IS NULL
+                DO UPDATE SET enqueued_at = now();
             END IF;
             RETURN NULL;
         END;
@@ -259,6 +279,15 @@ def downgrade() -> None:
     _install_functions(two_way=False)
     op.execute("DROP INDEX IF EXISTS uq_ledger_outbox_stock_pending")
     # Debts of the new kinds cannot be expressed under 017's constraints.
+    # A void that resolves a review is a ruling every device must still
+    # receive; dropping it unpublished would leave the devices in conflict.
+    owed = op.get_bind().execute(sa.text(
+        "SELECT count(*) FROM ledger_outbox WHERE op = 'raw' AND published_at IS NULL")).scalar_one()
+    if owed:
+        raise RuntimeError(f"{owed} resolution row(s) are not yet published to the relay; deliver them "
+                           "(POST /api/v1/ledger/cloud/deliver) before downgrading")
+    # Unpublished stock snapshots are derived and are owed again by the backfill.
+    op.execute("DELETE FROM ledger_outbox WHERE op = 'stock' AND published_at IS NULL")
     op.execute("DELETE FROM ledger_outbox WHERE op IN ('stock', 'raw') OR source = 'ledger'")
     op.execute("ALTER TABLE ledger_outbox DROP CONSTRAINT ck_ledger_outbox_source")
     op.execute("ALTER TABLE ledger_outbox DROP CONSTRAINT ck_ledger_outbox_op")
@@ -269,6 +298,7 @@ def downgrade() -> None:
     op.execute("DROP INDEX IF EXISTS ix_ledger_rows_corrections")
     op.execute("DROP INDEX IF EXISTS ix_ledger_rows_value_upper")
     op.execute("DROP INDEX IF EXISTS ix_item_barcodes_value_upper")
+    op.drop_table("ledger_reversals")
     op.drop_table("ledger_ingest")
     op.execute("DROP INDEX IF EXISTS ix_ledger_review_open")
     op.drop_table("ledger_review")

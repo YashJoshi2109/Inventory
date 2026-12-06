@@ -7,6 +7,7 @@
    "LOC:C1": "LOC-C1",
    "LOC:D2": "LOC-D2"
   },
+  "cloud_device_id": "INV-C10UD0",
   "locations": {
    "LOC-A1": "Shelf A1 (Woolf Hall SEAR Lab)",
    "LOC-A2": "Shelf A2 (Woolf Hall SEAR Lab)",
