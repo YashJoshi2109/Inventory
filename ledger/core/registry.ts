@@ -35,6 +35,21 @@ export interface Registry {
    * EPC or GTIN) on any of its rows, retired items included, sorted.
    */
   holders(value: string): string[];
+  /**
+   * Serials and EPCs that two or more live items carry at once (legacy data,
+   * or two laptops registering the same tag offline). A scan of one names no
+   * item rather than whichever was registered first; the clash is listed for
+   * an admin like an id collision.
+   */
+  clashes: IdentifierClash[];
+}
+
+/** One serial or EPC that several live items carry. */
+export interface IdentifierClash {
+  identifier: string;
+  field: "serial_number" | "epc";
+  /** The items carrying it, sorted. */
+  itemIds: string[];
 }
 
 /**
@@ -111,6 +126,25 @@ export function buildRegistry(items: readonly ItemRow[]): Registry {
     }
   }
 
+  // A serial or EPC that two live items carry is ambiguous: it resolves to
+  // neither, and is reported, rather than quietly naming the older item.
+  const live = new Map<string, { field: IdentifierClash["field"]; ids: Set<string> }>();
+  for (const item of byItemId.values()) {
+    if (item.action === "retire") continue;
+    for (const field of ["serial_number", "epc"] as const) {
+      const k = (item[field] ?? "").trim().toUpperCase();
+      if (!k) continue;
+      const entry = live.get(k) ?? { field, ids: new Set<string>() };
+      entry.ids.add(item.item_id);
+      live.set(k, entry);
+    }
+  }
+  const clashes: IdentifierClash[] = [...live]
+    .filter(([, e]) => e.ids.size > 1)
+    .map(([identifier, e]) => ({ identifier, field: e.field, itemIds: [...e.ids].sort() }))
+    .sort((a, b) => (a.identifier < b.identifier ? -1 : a.identifier > b.identifier ? 1 : 0));
+  const ambiguous = new Set(clashes.map((c) => c.identifier));
+
   // Identifiers an item carried on an earlier row (a relabelled EPC, a
   // replaced GTIN) still name it: scans made under the old code stay in its
   // history. Current identifiers were indexed first, so they win any overlap.
@@ -134,6 +168,7 @@ export function buildRegistry(items: readonly ItemRow[]): Registry {
     const v = (value ?? "").trim().toUpperCase();
     if (!v) return null;
 
+    if (ambiguous.has(v)) return null;
     const direct = index.get(v);
     if (direct) return direct;
 
@@ -154,7 +189,7 @@ export function buildRegistry(items: readonly ItemRow[]): Registry {
       // not know this asset. Falling back to the company prefix would attach a
       // reader's history to whatever else the lab bought on that prefix.
       const epc = decodeEpc(v);
-      if (epc?.scheme === "giai96") return index.get(epc.giai) ?? null;
+      if (epc?.scheme === "giai96") return ambiguous.has(epc.giai) ? null : index.get(epc.giai) ?? null;
 
       const decoded = decodeSgtin96(v);
       if (decoded) {
@@ -172,7 +207,7 @@ export function buildRegistry(items: readonly ItemRow[]): Registry {
   }
 
   return {
-    byItemId, collisions, resolve,
+    byItemId, collisions, resolve, clashes,
     holders: (value) => [...(owners.get((value ?? "").trim().toUpperCase()) ?? [])].sort(),
   };
 }

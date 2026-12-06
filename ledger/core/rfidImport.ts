@@ -19,6 +19,7 @@
  * attributed to the operator who ran the scan session.
  */
 import type { EventColumn } from "./schema.ts";
+import { FUTURE_ALLOWANCE_MS } from "./status.ts";
 import { looksLikeEpc } from "./epc.ts";
 import {
   DEFAULT_RFID_TUNING, RSSI_MAX_DBM, RSSI_MIN_DBM, WindowEngine, antennaLabel, checkAntenna, confidenceScore, formatFixed,
@@ -285,6 +286,14 @@ export interface BatchPlan {
  */
 export const MAX_SESSION_SPREAD_MS = 24 * 60 * 60 * 1000;
 
+/** A file nothing can be imported from, with the line-numbered reasons. */
+export class BatchRefusedError extends Error {
+  constructor(message: string, readonly problems: BatchProblem[]) {
+    super(message);
+    this.name = "BatchRefusedError";
+  }
+}
+
 export interface BatchOptions {
   operator: string;
   /** Who/what read the tags, e.g. zebra-mc3300r-02. Defaults to the format's handheld. */
@@ -356,10 +365,15 @@ export function planBatch(parse: BatchParse, opts: BatchOptions): BatchPlan {
   const median = sorted[Math.floor(sorted.length / 2)].tsMs ?? opts.nowMs;
   const problems: BatchProblem[] = [];
   const reads = sorted.filter((r) => {
+    if (r.tsMs !== null && r.tsMs > opts.nowMs + FUTURE_ALLOWANCE_MS) {
+      problems.push({ line: r.line, message: `time ${isoUtc(r.tsMs)} is in the future: the handheld's clock is ahead; left out` });
+      return false;
+    }
     const far = r.tsMs !== null && Math.abs(r.tsMs - median) > MAX_SESSION_SPREAD_MS;
     if (far) problems.push({ line: r.line, message: `time ${isoUtc(r.tsMs ?? 0)} is more than 24 h from the rest of the session; left out` });
     return !far;
   });
+  if (!reads.length) throw new BatchRefusedError("no usable reads in the file: every read was left out", problems);
   const map: AntennaMap = zone ? Object.fromEntries(reads.map((r) => [r.antenna, zone])) : opts.antennaMap;
   const firstMs = reads[0].tsMs ?? opts.nowMs;
   const windowMs = tuning.windowSeconds * 1000;

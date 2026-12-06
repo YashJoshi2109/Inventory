@@ -56,6 +56,14 @@ export interface StatusConfig {
   locations: Record<string, string>;
   /** RFID observations below this confidence (0..1) make no claim. Default 0. */
   rfidMinConfidence?: number;
+  /**
+   * The present, when the caller knows it. Rows dated later than this plus
+   * FUTURE_ALLOWANCE_MS are set aside as `futureDated` and make no claim: a
+   * handheld with its clock a year ahead would otherwise pin an item where it
+   * says until that date. Omitted, nothing is set aside (the golden scenarios
+   * and the reference have no clock).
+   */
+  nowMs?: number;
 }
 
 export type StatusSource = "barcode" | "rfid" | "count" | "";
@@ -84,7 +92,10 @@ export interface StatusRow {
 }
 
 /** conflict: ambiguity window. disputed: barcode vs RFID. id-collision: one item_id minted twice. */
-export type ConflictKind = "conflict" | "disputed" | "id-collision";
+export type ConflictKind = "conflict" | "disputed" | "id-collision" | "identifier-clash";
+
+/** How far ahead of the present a row's time may be before it is set aside. Clocks drift; minutes, not hours. */
+export const FUTURE_ALLOWANCE_MS = 5 * 60 * 1000;
 
 /** One entry of the admin conflict queue. Computed, never stored. */
 export interface Conflict {
@@ -114,6 +125,8 @@ export interface StatusResult {
    * status it quietly corrupted.
    */
   malformed: EventRow[];
+  /** Rows dated after the present (StatusConfig.nowMs): kept out of the replay and listed. */
+  futureDated: EventRow[];
   warnings: CorrectionWarning[];
   stats: {
     eventsConsidered: number;
@@ -223,6 +236,8 @@ export function computeStatus(input: StatusInput): StatusResult {
   const state = new Map<string, ItemState>();
   const unknownScans: EventRow[] = [];
   const malformed: EventRow[] = [];
+  const futureDated: EventRow[] = [];
+  const latestAllowed = config.nowMs === undefined ? null : config.nowMs + FUTURE_ALLOWANCE_MS;
   const nonContractTypes = new Set<string>();
   let considered = 0;
   let amended = 0;
@@ -234,7 +249,9 @@ export function computeStatus(input: StatusInput): StatusResult {
     if (corrections.voided.has(raw.event_id)) continue;
     if (!IDENTIFIER_TYPES.has(et) && !CONTROL_TYPES.has(et)) nonContractTypes.add(et);
 
-    if (!Number.isFinite(parseTimestamp(raw.datetime_utc))) { malformed.push(raw); continue; }
+    const stamp = parseTimestamp(raw.datetime_utc);
+    if (!Number.isFinite(stamp)) { malformed.push(raw); continue; }
+    if (latestAllowed !== null && stamp > latestAllowed) { futureDated.push(raw); continue; }
 
     let ev = corrections.apply(raw);
     if (corrections.amendments.has(raw.event_id)) amended++;
@@ -452,11 +469,23 @@ export function computeStatus(input: StatusInput): StatusResult {
     rows.push(row);
   }
 
+  // A serial or EPC on two live items: neither gets the scan (registry), and
+  // an admin decides which item really carries it.
+  for (const clash of registry.clashes) {
+    conflicts.push({
+      kind: "identifier-clash", item_id: clash.itemIds[0],
+      description: registry.byItemId.get(clash.itemIds[0])?.description ?? "",
+      event_ids: [], events: [],
+      detail: `${clash.field === "epc" ? "EPC" : "serial"} ${clash.identifier} is carried by ${clash.itemIds.join(" and ")}; scans of it name neither until one is relabelled`,
+    });
+  }
+
   return {
     rows,
     conflicts,
     unknownScans,
     malformed,
+    futureDated,
     warnings: corrections.warnings,
     stats: {
       eventsConsidered: considered,

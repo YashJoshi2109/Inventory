@@ -121,7 +121,7 @@ export type DraftCheck =
  * to whichever was registered first. A GTIN alone is not unique (several units
  * of one product), so only serials and EPCs are checked.
  */
-export function checkItemDraft(draft: Partial<ItemDraft>, registry: Registry, itemId = ""): DraftCheck {
+export function checkItemDraft(draft: Partial<ItemDraft>, registry: Registry, itemId = "", current?: ItemRow): DraftCheck {
   const errors: FieldError[] = [];
   const description = (draft.description ?? "").trim();
   const category = (draft.category ?? "").trim();
@@ -149,8 +149,14 @@ export function checkItemDraft(draft: Partial<ItemDraft>, registry: Registry, it
       errors.push({ field, message: takenMessage(value, owner) });
     }
   };
-  if (!errors.some((e) => e.field === "serial_number")) taken(serial, "serial_number");
-  if (!errors.some((e) => e.field === "epc")) taken(epc, "epc");
+  // A revision checks only the identifiers it changes. One the item already
+  // carries is not re-judged: legacy rows, or two laptops that registered the
+  // same tag offline, can leave an identifier on two items, and that clash is
+  // reported (Registry.clashes) rather than freezing both items' other fields.
+  const changed = (field: "serial_number" | "epc", value: string) =>
+    !current || (current[field] ?? "").trim().toUpperCase() !== value;
+  if (!errors.some((e) => e.field === "serial_number") && changed("serial_number", serial)) taken(serial, "serial_number");
+  if (!errors.some((e) => e.field === "epc") && changed("epc", epc)) taken(epc, "epc");
 
   return errors.length ? { ok: false, errors } : { ok: true, value: { description, category, gtin, serial_number: serial, epc } };
 }
@@ -173,6 +179,24 @@ export function holderOf(registry: Registry, value: string, exceptItemId = ""): 
     if (row) return row;
   }
   return null;
+}
+
+/**
+ * Live items, other than this one, that now carry one of this item's serial
+ * or EPC: what blocks restoring a retired item without creating a clash.
+ */
+export function liveHoldersOf(registry: Registry, row: ItemRow): { identifier: string; owner: ItemRow }[] {
+  const out: { identifier: string; owner: ItemRow }[] = [];
+  for (const value of [row.serial_number, row.epc]) {
+    const v = (value ?? "").trim().toUpperCase();
+    if (!v) continue;
+    for (const id of registry.holders(v)) {
+      const owner = registry.byItemId.get(id);
+      if (!owner || id === row.item_id || owner.action === "retire") continue;
+      if (owner.serial_number.toUpperCase() === v || owner.epc.toUpperCase() === v) out.push({ identifier: v, owner });
+    }
+  }
+  return out;
 }
 
 function takenMessage(value: string, owner: ItemRow): string {

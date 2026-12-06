@@ -206,6 +206,15 @@ export function HealthPanel({
         </p>
         <RowsOrNone rows={status?.malformedRows ?? []} timeHead="datetime_utc" caption="Rows with unreadable timestamps" />
       </section>
+
+      <section className="space-y-3">
+        <SectionTitle>Rows dated in the future</SectionTitle>
+        <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
+          Kept out of status: a reader or handheld with its clock ahead would otherwise pin an
+          item where it says until that date. Fix the device's clock; an admin can void the rows.
+        </p>
+        <RowsOrNone rows={status?.futureRows ?? []} timeHead="datetime_utc" caption="Rows dated in the future" />
+      </section>
     </Page>
   );
 }

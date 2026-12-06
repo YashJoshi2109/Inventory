@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  RAW_RFID_COLUMNS, parseBatch, parseItemTest, parseReadTimestamp, parseZebra, planBatch,
+  BatchRefusedError, RAW_RFID_COLUMNS, parseBatch, parseItemTest, parseReadTimestamp, parseZebra, planBatch,
 } from "../rfidImport.ts";
 import { EVENT_COLUMNS } from "../schema.ts";
 import { WindowEngine } from "../rfid.ts";
@@ -80,13 +80,31 @@ describe("planBatch across time gaps (review finding 4)", () => {
   it("a stray read a year away is left out with its line number, in well under 100 ms", () => {
     const lines = [...head];
     for (let s = 0; s < 10; s++) lines.push(line(T + s * 1000, 1));
-    lines.push(line(T + 365 * 24 * 3600 * 1000, 1));
+    lines.push(line(T - 365 * 24 * 3600 * 1000, 1));   // a year before: a clock set wrong, not the future
     const started = performance.now();
     const plan = planBatch(parseBatch(lines.join("\n")), { operator: "dev", antennaMap: MAP, nowMs: NOW });
     expect(performance.now() - started).toBeLessThan(100);
     expect(plan.problems).toEqual([{ line: 12, message: expect.stringMatching(/more than 24 h from the rest of the session/) }]);
     expect(plan.observations.map((o) => o.notes)).toEqual(["appeared"]);
     expect(plan.rawReads).toBe(10);
+  });
+
+  it("a read dated after the import is left out, by line: a fast clock must not pin an item (second review, 5)", () => {
+    const lines = [...head];
+    for (let s = 0; s < 6; s++) lines.push(line(T + s * 1000, 1));
+    lines.push(line(NOW + 24 * 3600 * 1000, 3));
+    const plan = planBatch(parseBatch(lines.join("\n")), { operator: "dev", antennaMap: MAP, nowMs: NOW });
+    expect(plan.problems).toEqual([{ line: 8, message: expect.stringMatching(/in the future: the handheld's clock is ahead/) }]);
+    expect(plan.observations.map((o) => o.notes)).toEqual(["appeared"]);
+    // Every read ahead: nothing to import, and the reasons travel with the refusal.
+    const all = [...head, line(NOW + 3600 * 1000, 1), line(NOW + 3601 * 1000, 1)].join("\n");
+    try {
+      planBatch(parseBatch(all), { operator: "dev", antennaMap: MAP, nowMs: NOW });
+      expect.unreachable("a file of future reads was planned");
+    } catch (e) {
+      expect(e).toBeInstanceOf(BatchRefusedError);
+      expect((e as BatchRefusedError).problems.map((p) => p.line)).toEqual([2, 3]);
+    }
   });
 
   it("silence inside a session costs one step however long it is, and still reports lost then appeared", () => {

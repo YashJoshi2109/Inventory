@@ -19,7 +19,7 @@ import { normalizeGtin, parseGs1 } from "../core/gs1.ts";
 import { decodeSgtin96, looksLikeEpc } from "../core/epc.ts";
 import type { EventRow, ItemRow } from "../core/schema.ts";
 import {
-  checkItemDraft, describeEpc, draftOf, itemCommandFields, itemFields, knownCategories, nextItemId, planRelabel,
+  checkItemDraft, describeEpc, draftOf, itemCommandFields, itemFields, knownCategories, liveHoldersOf, nextItemId, planRelabel,
   type FieldError, type ItemDraft, type ItemFields, type RelabelPlan,
 } from "../core/items.ts";
 import { correctionMarks, itemHistory, type CorrectionMark, type ItemHistory } from "../core/history.ts";
@@ -35,7 +35,7 @@ import {
   type RfidSettings, type RfidSettingsStore, type PhotoStore, type AdminSessionIssuer,
 } from "./types.ts";
 import { DEFAULT_RFID_TUNING, validateAntennaMap, validateTuning } from "../core/rfid.ts";
-import { parseBatch, planBatch, type BatchPlan, type BatchProblem } from "../core/rfidImport.ts";
+import { BatchRefusedError, parseBatch, planBatch, type BatchPlan, type BatchProblem } from "../core/rfidImport.ts";
 import { movementSummary } from "../core/history.ts";
 import { MemoryRawArchive, MemoryRfidSettings } from "../store/rfid.ts";
 import { ADMIN_SESSION_MS, LocalPinVerifier, NoAdminOnThisDevice, type PinVerifier } from "./pin.ts";
@@ -745,7 +745,7 @@ export class LedgerService {
     await this.requireAdmin(opts.pin);
     const { row, items } = await this.currentItem(itemId);
     if (row.action === "retire") throw new Error(`${itemId} is retired: restore it before revising it`);
-    const check = checkItemDraft({ ...draftOf(row), ...patch }, buildRegistry(items), itemId);
+    const check = checkItemDraft({ ...draftOf(row), ...patch }, buildRegistry(items), itemId, row);
     if (!check.ok) throw new ItemDraftError(check.errors);
     return this.appendItemChange(itemFields(itemId, "revise", check.value, this.user || "admin"));
   }
@@ -768,8 +768,15 @@ export class LedgerService {
   async restoreItem(itemId: string, reason: string, opts: { pin?: string } = {}): Promise<ItemRow> {
     if (!reason.trim()) throw new Error("say why the item is restored");
     await this.requireAdmin(opts.pin);
-    const { row } = await this.currentItem(itemId);
+    const { row, items } = await this.currentItem(itemId);
     if (row.action !== "retire") throw new Error(`${itemId} is not retired`);
+    // Restoring must not put a second live item on an identifier: scans of it
+    // would then name neither.
+    const blocking = liveHoldersOf(buildRegistry(items), row);
+    if (blocking.length) {
+      throw new Error(blocking.map((b) => `${b.identifier} is now carried by ${b.owner.item_id} (${b.owner.description})`).join("; ")
+        + ": relabel one of them before restoring");
+    }
     const user = this.user || "admin";
     return this.appendItemChange(itemFields(itemId, "revise", draftOf(row), user), itemCommandFields("restore", itemId, user, reason));
   }
@@ -909,7 +916,7 @@ export class LedgerService {
   ): Promise<{ kept: string; voided: string[] }> {
     await this.requireAdmin(opts.pin);
     const entry = (await this.getConflictQueue())
-      .find((c) => c.item_id === itemId && c.kind !== "id-collision");
+      .find((c) => c.item_id === itemId && c.kind !== "id-collision" && c.kind !== "identifier-clash");
     if (!entry) throw new Error(`${itemId || "that item"} has nothing in the conflict queue`);
     if (!entry.event_ids.includes(keepEventId)) {
       throw new Error(`keep must be one of ${entry.event_ids.join(", ")}`);
@@ -1159,7 +1166,8 @@ export class LedgerService {
       });
       return { format: parsed.format, problems: [...parsed.problems, ...plan.problems], plan, error: null };
     } catch (e) {
-      return { format: parsed.format, problems: parsed.problems, plan: null, error: e instanceof Error ? e.message : String(e) };
+      const more = e instanceof BatchRefusedError ? e.problems : [];
+      return { format: parsed.format, problems: [...parsed.problems, ...more], plan: null, error: e instanceof Error ? e.message : String(e) };
     }
   }
 
@@ -1265,6 +1273,7 @@ export class LedgerService {
         ambiguitySeconds: this.config.ambiguitySeconds,
         locations: this.config.locations,
         rfidMinConfidence: this.config.rfidMinConfidence,
+        nowMs: this.nowMs(),
       },
     });
     return {
@@ -1272,6 +1281,7 @@ export class LedgerService {
       conflicts: result.conflicts,
       unknownScans: result.unknownScans,
       malformedRows: result.malformed,
+      futureRows: result.futureDated,
       nonContractEventTypes: result.stats.nonContractEventTypes,
       generatedAtMs: this.nowMs(),
     };

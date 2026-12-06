@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
-  describeEpc, checkItemDraft, formatItemId, itemCommandFields, itemMinter, knownCategories,
+  describeEpc, checkItemDraft, formatItemId, itemCommandFields, itemMinter, knownCategories, liveHoldersOf,
   nextItemId, parseItemId, planRelabel, LAB_CATEGORIES,
 } from "../items.ts";
 import { missingFields, summarizeCount } from "../cycleCount.ts";
@@ -201,5 +201,59 @@ describe("cycle count", () => {
     const fix = ev(13, { event_type: "correction", value: miss.event_id, command_context: "void", user: "admin" });
     const row = computeStatus({ items, events: [...placed, miss, fix], config }).rows.find((r) => r.item_id === "ITM-D-0002")!;
     expect(row.status).toBe("on-shelf-LOC-BACK-A1");
+  });
+});
+
+describe("shared identifiers and future-dated rows (second review, findings 4 and 5)", () => {
+  const EPC = "E28011700000020F1AD9C0C3";
+  // Two laptops registered the same tag offline: legacy data the master must live with.
+  const rows = [
+    item({ event_id: "INV-A-I-000001", item_id: "ITM-A-0001", description: "Scope", epc: EPC }),
+    item({ event_id: "INV-B-I-000001", item_id: "ITM-B-0001", description: "Probe", epc: EPC, datetime_utc: "2026-12-01T00:00:05Z" }),
+  ];
+
+  it("a serial or EPC on two live items names neither, and is reported as a clash", () => {
+    const registry = buildRegistry(rows);
+    expect(registry.clashes).toEqual([{ identifier: EPC, field: "epc", itemIds: ["ITM-A-0001", "ITM-B-0001"] }]);
+    expect(registry.resolve(EPC)).toBeNull();
+    const status = computeStatus({ items: rows, events: [], config: { ambiguitySeconds: 10, locations: {} } });
+    expect(status.conflicts.map((c) => [c.kind, c.item_id])).toEqual([["identifier-clash", "ITM-A-0001"]]);
+  });
+
+  it("a revision of one of them is judged only on what it changes", () => {
+    const registry = buildRegistry(rows);
+    expect(checkItemDraft({ description: "Scope, 4 ch", epc: EPC }, registry, "ITM-A-0001", rows[0]).ok).toBe(true);
+    const moved = checkItemDraft({ description: "Scope", serial_number: "T-0001", epc: "E28011700000020F1AD9C0D4" }, registry, "ITM-A-0001", rows[0]);
+    expect(moved.ok).toBe(true);
+    const other = item({ event_id: "INV-A-I-000002", item_id: "ITM-A-0002", description: "Other" });
+    const onto = checkItemDraft({ description: "Other", epc: EPC }, buildRegistry([...rows, other]), "ITM-A-0002", other);
+    expect(onto.ok).toBe(false);
+  });
+
+  it("restoring is blocked while another live item carries the retired item's identifier", () => {
+    const retired = [
+      item({ event_id: "INV-A-I-000001", item_id: "ITM-A-0001", description: "Scope", epc: EPC }),
+      item({ event_id: "INV-A-I-000002", item_id: "ITM-A-0001", action: "retire", description: "Scope", epc: EPC, datetime_utc: "2026-12-02T00:00:00Z" }),
+      item({ event_id: "INV-B-I-000001", item_id: "ITM-B-0001", description: "Probe", epc: EPC }),
+    ];
+    const registry = buildRegistry(retired);
+    expect(liveHoldersOf(registry, registry.byItemId.get("ITM-A-0001")!).map((h) => h.owner.item_id)).toEqual(["ITM-B-0001"]);
+  });
+
+  it("status sets aside a row dated after now, so a fast clock pins nothing", () => {
+    const one = [item({ event_id: "INV-A-I-000001", item_id: "ITM-A-0001", description: "Scope", epc: EPC })];
+    const ev = (seq: number, t: string, p: Record<string, string>) => blankEventRow({
+      event_id: `INV-A-${String(seq).padStart(6, "0")}`, device_id: "INV-A", seq: String(seq), datetime_utc: t, value: EPC, ...p,
+    });
+    const events = [
+      ev(1, "2026-12-06T09:00:00Z", { event_type: "epc", user: "m", location_context: "LOC-BACK-A1", command_context: "place" }),
+      ev(2, "2027-12-06T09:00:00Z", { event_type: "observation", location_context: "LOC-ZONE-C", reader_id: "h", antenna_id: "1", notes: "appeared" }),
+    ];
+    const config = { ambiguitySeconds: 10, locations: {}, nowMs: Date.UTC(2026, 11, 6, 10, 0, 0) };
+    const result = computeStatus({ items: one, events, config });
+    expect(result.rows[0].status).toBe("on-shelf-LOC-BACK-A1");
+    expect(result.futureDated.map((e) => e.event_id)).toEqual(["INV-A-000002"]);
+    // Without a clock (the golden scenarios), nothing is set aside.
+    expect(computeStatus({ items: one, events, config: { ambiguitySeconds: 10, locations: {} } }).futureDated).toEqual([]);
   });
 });

@@ -105,6 +105,8 @@ export interface StatusView {
   unknownScans: EventRow[];
   /** Rows kept out of status because their timestamp is unreadable. */
   malformedRows: EventRow[];
+  /** Rows dated after now (a reader or handheld with its clock ahead): set aside, making no claim. */
+  futureRows: EventRow[];
   nonContractEventTypes: string[];
   generatedAtMs: number;
 }
