@@ -943,10 +943,17 @@ async def ingest(session: AsyncSession, *, dry_run: bool, limit: int | None = No
     return report
 
 
-async def run_configured(session: AsyncSession) -> IngestReport | None:
-    """What a push or pull triggers: the admin's mode, or nothing when off or idle."""
+async def run_configured(session: AsyncSession, *, trigger: str) -> IngestReport | None:
+    """What a push or pull triggers: the admin's mode, or nothing when off or idle.
+
+    A dry run is redone in full each time (it advances nothing), so it runs on
+    a push, when there is something new to report on, and never on the pulls
+    every device makes every half minute.
+    """
     state = await ingest_state(session)
-    if state.mode is Mode.OFF or not await has_work(session):
+    if state.mode is Mode.OFF or (state.mode is Mode.DRY_RUN and trigger != "push"):
+        return None
+    if not await has_work(session):
         return None
     report = await ingest(session, dry_run=state.mode is Mode.DRY_RUN)
     if not report.dry_run:

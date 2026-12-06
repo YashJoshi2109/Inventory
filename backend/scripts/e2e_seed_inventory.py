@@ -19,7 +19,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.database import AsyncSessionLocal, engine as async_engine
+from app.core.database import AsyncSessionLocal
+from app.core.database import engine as async_engine
 from app.core.security import hash_password
 from app.models.user import User
 from app.services import ledger_publisher
