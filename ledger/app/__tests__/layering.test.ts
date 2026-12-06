@@ -105,7 +105,9 @@ describe("UI layering", () => {
         // camera frames into a string (ZXing, loaded on demand) that goes to
         // LedgerService.scan like a typed scan.
         spec.endsWith("pwa.ts") ||
-        spec.endsWith("camera.ts")
+        spec.endsWith("camera.ts") ||
+        // Copy only: which sentence about storage is true in this runtime.
+        spec.endsWith("runtimeStory.ts")
       );
     const offenders: string[] = [];
     for (const f of files) {
