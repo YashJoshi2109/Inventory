@@ -59,6 +59,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.ledger_envelope import CONTRACT_TS_FORMAT
 from app.models.item import Category, Item, ItemBarcode
 from app.models.ledger import LedgerDevice, LedgerLocationMap, LedgerOutbox, LedgerRow
 from app.models.location import Area, Location, LocationBarcode
@@ -77,6 +78,9 @@ EVENT_COLUMNS = (
     "reader_id", "antenna_id", "avg_rssi_dbm", "read_count",
     "window_start_utc", "window_end_utc", "confidence", "notes",
 )
+# Inventory events written from other devices' ledger rows carry a source
+# starting with this; they are never published back (no echo).
+LEDGER_SOURCE_PREFIX = "ledger"
 # The device that wrote an item row with no human behind it.
 CLOUD_USER = "cloud-app"
 ITEM_SEQ_WIDTH = 6
@@ -200,7 +204,12 @@ def utc(dt: datetime | None) -> str:
         return ""
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.astimezone(timezone.utc).strftime(CONTRACT_TS_FORMAT)
+
+
+def parse_contract_utc(value: str) -> datetime:
+    """The inverse of utc(): the contract's timestamp as an aware datetime."""
+    return datetime.strptime(value, CONTRACT_TS_FORMAT).replace(tzinfo=timezone.utc)
 
 
 def qty(q: Decimal | float | int | None) -> str:
@@ -388,6 +397,71 @@ def opening_row(event_id: str, device_id: str, seq: int, at: datetime, ledger_it
     return row
 
 
+# -- stock snapshots: the cloud's quantities per shelf ------------------------------
+#
+# The ledger tracks where an item is; the cloud also tracks how many units are
+# on each shelf. A stock row carries that second fact without touching the
+# first: event_type=command, which the status algorithm skips (core/status.ts
+# CONTROL_TYPES, and the Python reference's replay loop), command_context=stock,
+# value=the item's ledger id, and the item's whole per-shelf balance in the
+# notes, as semicolon-separated keys (the same grammar as an amend's keys):
+#
+#     on_hand=LOC-A1:3|LOC-B2:1; total=4; unit=pcs
+#
+# Absolute, never a delta: the latest stock row of an item is its balance, so a
+# missed or repeated row cannot drift a device's count. ledger/core/stock.ts
+# reads it; docs/LEDGER_CLOUD_BRIDGE.md documents it.
+
+STOCK_COMMAND = "stock"
+_GRAMMAR_CHARS = re.compile(r"[;=|:\s]+")
+
+
+def format_on_hand(on_hand: dict[str, Decimal]) -> str:
+    """``LOC-A1:3|LOC-B2:1``: every shelf with a non-zero balance, by code."""
+    return "|".join(f"{code}:{qty(n)}" for code, n in sorted(on_hand.items()) if n != 0)
+
+
+def parse_on_hand(text_: str) -> dict[str, Decimal]:
+    """The inverse of format_on_hand. A malformed entry is an error, never a guess."""
+    out: dict[str, Decimal] = {}
+    for part in (text_ or "").split("|"):
+        if not part:
+            continue
+        code, sep, n = part.rpartition(":")
+        if not sep or not code:
+            raise ValueError(f"not a shelf balance: {part!r}")
+        out[code] = Decimal(n)
+    return out
+
+
+def stock_notes(on_hand: dict[str, Decimal], unit: str) -> str:
+    total = sum(on_hand.values(), Decimal(0))
+    clean_unit = _GRAMMAR_CHARS.sub("-", (unit or "").strip()) or "units"
+    return f"on_hand={format_on_hand(on_hand)}; total={qty(total)}; unit={clean_unit}"
+
+
+def on_hand_of(row: dict[str, str]) -> dict[str, Decimal] | None:
+    """The balance a stock row states, or None when the row is not a stock row."""
+    if row.get("event_type") != "command" or row.get("command_context") != STOCK_COMMAND:
+        return None
+    for part in (row.get("notes") or "").split(";"):
+        key, sep, value = part.partition("=")
+        if sep and key.strip() == "on_hand":
+            return parse_on_hand(value.strip())
+    raise ValueError(f"stock row {row.get('event_id')} has no on_hand key")
+
+
+def stock_row(event_id: str, device_id: str, seq: int, at: datetime, ledger_item_id: str,
+              on_hand: dict[str, Decimal], unit: str) -> dict[str, str]:
+    row = {c: "" for c in EVENT_COLUMNS}
+    row.update({
+        "event_id": event_id, "device_id": device_id, "seq": str(seq), "user": CLOUD_USER,
+        "datetime_utc": utc(at), "event_type": "command", "value": ledger_item_id,
+        "command_context": STOCK_COMMAND, "notes": stock_notes(on_hand, unit),
+    })
+    return row
+
+
 async def cloud_device_id(session: AsyncSession) -> str:
     dev = (await session.execute(text("SELECT device_id FROM ledger_identity WHERE id = 1"))).scalar_one_or_none()
     if not dev:
@@ -428,6 +502,7 @@ class BackfillReport:
     enqueued_retires: int = 0
     enqueued_events: int = 0
     enqueued_opening_balances: int = 0
+    enqueued_stock: int = 0
     delivered: "DeliveryReport | None" = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -447,7 +522,7 @@ async def backfill(session: AsyncSession, deliver_now: bool = True) -> BackfillR
     r = await session.execute(text("""
         INSERT INTO ledger_outbox (source, source_id, op, enqueued_at)
         SELECT 'item', i.id, 'add', now() FROM items i
-         WHERE i.owner_id IS NULL
+         WHERE i.owner_id IS NULL AND i.ledger_origin IS NULL
          ORDER BY i.id
         ON CONFLICT DO NOTHING
         RETURNING id
@@ -467,11 +542,11 @@ async def backfill(session: AsyncSession, deliver_now: bool = True) -> BackfillR
     r = await session.execute(text("""
         INSERT INTO ledger_outbox (source, source_id, op)
         SELECT 'event', e.id, 'event' FROM inventory_events e JOIN items i ON i.id = e.item_id
-         WHERE i.owner_id IS NULL
+         WHERE i.owner_id IS NULL AND e.device_id = :dev AND e.source NOT LIKE :ledger
          ORDER BY e.occurred_at, e.seq
         ON CONFLICT DO NOTHING
         RETURNING id
-    """))
+    """), {"dev": device.device_id, "ledger": LEDGER_SOURCE_PREFIX + "%"})
     report.enqueued_events = len(r.all())
     # Stock the cloud holds on a shelf that no event ever touched for that
     # item: it was written straight into stock_levels (a seed or an import),
@@ -486,6 +561,18 @@ async def backfill(session: AsyncSession, deliver_now: bool = True) -> BackfillR
         RETURNING id
     """))
     report.enqueued_opening_balances = len(r.all())
+    # Every real item's per-shelf balance, so a device shows the cloud's
+    # quantities. An unchanged balance publishes nothing (see _map_stock), so
+    # this is idempotent too.
+    r = await session.execute(text("""
+        INSERT INTO ledger_outbox (source, source_id, op)
+        SELECT 'item', i.id, 'stock' FROM items i
+         WHERE i.owner_id IS NULL
+         ORDER BY i.id
+        ON CONFLICT DO NOTHING
+        RETURNING id
+    """))
+    report.enqueued_stock = len(r.all())
     await session.flush()
     if deliver_now:
         report.delivered = await deliver(session, limit=None)
@@ -502,6 +589,7 @@ class DeliveryReport:
     unrepresented_identifiers: int = 0
     withheld_cloud_epcs: int = 0
     opening_balances: int = 0
+    stock_rows: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -514,7 +602,7 @@ async def location_map(session: AsyncSession) -> dict[int, str]:
     )).all())
 
 
-class _Lookup:
+class Lookup:
     """Per-delivery caches; a batch maps hundreds of rows against a few dozen locations."""
 
     def __init__(self, session: AsyncSession, mapping: dict[int, str]):
@@ -540,28 +628,30 @@ class _Lookup:
             self.users[user_id] = name or "unknown"
         return self.users[user_id]
 
-    async def remaining(self, item_id: int, seq: int) -> dict[str, Decimal]:
-        """Units per shelf after the event with this seq, replayed from the item's events.
+    async def remaining(self, item_id: int, event_pk: int) -> dict[str, Decimal]:
+        """Units per shelf after the event with this primary key, replayed from the item's events.
 
         Moves in (to_location) add, moves out (from_location) subtract, in the
-        order this install minted them -- the order the stock service applied
-        them. A cycle count is not replayed: it records a count, not a move.
+        order they were written -- the order the stock service applied them.
+        Insertion order, not seq: events applied from other devices' ledger
+        rows keep those devices' seq numbers. A cycle count is not replayed: it
+        records a count, not a move.
         """
         rows = (await self.s.execute(text(f"""
             SELECT loc, sum(delta) FROM (
                 SELECT to_location_id AS loc, quantity AS delta FROM inventory_events
-                 WHERE item_id = :i AND seq <= :s AND to_location_id IS NOT NULL
+                 WHERE item_id = :i AND id <= :s AND to_location_id IS NOT NULL
                    AND event_kind <> 'CYCLE_COUNT'
                 UNION ALL
                 SELECT from_location_id, -quantity FROM inventory_events
-                 WHERE item_id = :i AND seq <= :s AND from_location_id IS NOT NULL
+                 WHERE item_id = :i AND id <= :s AND from_location_id IS NOT NULL
                    AND event_kind <> 'CYCLE_COUNT'
                 UNION ALL
                 -- opening balances: stock no event of this item ever moved
                 SELECT s.location_id, s.quantity FROM stock_levels s
                  WHERE s.item_id = :i AND s.quantity > 0 AND {_UNTOUCHED}
             ) moves GROUP BY loc HAVING sum(delta) > 0
-        """), {"i": item_id, "s": seq})).all()
+        """), {"i": item_id, "s": event_pk})).all()
         out: dict[str, Decimal] = {}
         for loc_id, n in rows:
             code = await self.location(loc_id)
@@ -584,6 +674,55 @@ class _Lookup:
                                [(v, bool(p), is_cloud_encoded_epc(v, item_id)) for v, p in codes])
 
 
+async def _last_stock(session: AsyncSession, item_id: int) -> dict[str, str] | None:
+    """The last stock row published for an item, or None."""
+    raw = (await session.execute(
+        select(LedgerOutbox.row_json).where(
+            LedgerOutbox.source == "item", LedgerOutbox.source_id == item_id,
+            LedgerOutbox.op == "stock", LedgerOutbox.kind == "log",
+        ).order_by(LedgerOutbox.id.desc()).limit(1)
+    )).scalar_one_or_none()
+    return dict(json.loads(raw)) if raw else None
+
+
+async def on_hand_now(session: AsyncSession, item_id: int, look: "Lookup") -> dict[str, Decimal]:
+    """The item's non-zero balances in stock_levels, keyed by ledger location code."""
+    out: dict[str, Decimal] = {}
+    for loc_id, n in (await session.execute(text(
+        "SELECT location_id, quantity FROM stock_levels WHERE item_id = :i AND quantity <> 0"
+    ), {"i": item_id})).all():
+        code = await look.location(loc_id)
+        if code:
+            out[code] = out.get(code, Decimal(0)) + Decimal(n)
+    return out
+
+
+async def _map_stock(session: AsyncSession, item_id: int, device_id: str, look: "Lookup",
+                     report: "DeliveryReport") -> tuple[str, dict[str, str]] | None:
+    """The item's balance as a stock row, or None when the last one published already says it."""
+    found = await look.item(item_id)
+    if found is None:
+        return None                              # deleted since: its retire row says all there is
+    item, facts = found
+    balance = await on_hand_now(session, item_id, look)
+    last = await _last_stock(session, item_id)
+    if last is not None and on_hand_of(last) == balance:
+        return None
+    # Dated by the latest stock change it reflects, and never earlier than the
+    # item's previous stock row, so the newest balance is also the latest row
+    # in the contract's (datetime, device, seq) order, and a rerun on the same
+    # data writes the same bytes.
+    changed = (await session.execute(text(
+        "SELECT max(last_event_at) FROM stock_levels WHERE item_id = :i"), {"i": item_id})).scalar_one()
+    previous = parse_contract_utc(last["datetime_utc"]) if last else None
+    at = max(d for d in (changed, item.created_at, previous) if d is not None)
+    from app.core.ledger_envelope import format_event_id
+    seq = (await session.execute(text("SELECT nextval('inventory_event_seq')"))).scalar_one()
+    report.stock_rows += 1
+    return "log", stock_row(format_event_id(device_id, seq), device_id, seq, at,
+                            facts.ledger_item_id, balance, item.unit)
+
+
 def _content(row: dict[str, str]) -> tuple:
     """What an item row says about the item, apart from who and when."""
     return tuple(row[c] for c in ("item_id", "description", "category", "gtin", "serial_number", "epc"))
@@ -599,7 +738,7 @@ async def _last_item_row(session: AsyncSession, source_id: int) -> dict[str, str
     return json.loads(raw) if raw else None
 
 
-async def _map(session: AsyncSession, ob: LedgerOutbox, device_id: str, look: _Lookup,
+async def _map(session: AsyncSession, ob: LedgerOutbox, device_id: str, look: Lookup,
                report: DeliveryReport) -> tuple[str, dict[str, str]] | None:
     """The ledger row an outbox entry stands for, or None when none is owed."""
     if ob.source == "event":
@@ -619,8 +758,17 @@ async def _map(session: AsyncSession, ob: LedgerOutbox, device_id: str, look: _L
             reason=(ev.reason or "").strip(), has_borrower=bool((ev.borrower or "").strip()),
         )
         if (ev.event_kind or "").upper() in LEAVES_SHELF or not (facts.to_code and ev.to_location_id):
-            facts.remaining = await look.remaining(ev.item_id, ev.seq)
+            facts.remaining = await look.remaining(ev.item_id, ev.id)
         return "log", event_row(facts)
+
+    if ob.op == "stock":
+        return await _map_stock(session, ob.source_id, device_id, look, report)
+
+    if ob.op == "raw":
+        if not ob.snapshot:
+            raise LookupError(f"outbox {ob.id} owes a raw row but carries none")
+        raw = json.loads(ob.snapshot)
+        return raw["kind"], raw["row"]
 
     if ob.source == "stock":
         st = (await session.execute(text(
@@ -673,7 +821,7 @@ async def deliver(session: AsyncSession, limit: int | None = BATCH) -> DeliveryR
     device = await cloud_device(session)
     if device is None:
         return report
-    look = _Lookup(session, await location_map(session))
+    look = Lookup(session, await location_map(session))
     await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": RELAY_INSERT_LOCK})
     while True:
         q = (select(LedgerOutbox)

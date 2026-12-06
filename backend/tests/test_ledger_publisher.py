@@ -290,10 +290,13 @@ async def test_backfill_publishes_the_real_inventory_and_never_the_sandbox(scrat
             "SELECT ledger_item_id FROM items WHERE owner_id IS NOT NULL"))}
     assert report.device_id == dev
     rows = relay_rows(engine)
-    assert report.delivered.published == len(rows) == real_items + real_events + 1
+    # Every real item: its add, its events, one opening balance, and its per-shelf balance.
+    assert report.delivered.published == len(rows) == real_items + real_events + 1 + real_items
     assert sum(1 for r in rows if r[2] == "items") == real_items == 9
-    assert sum(1 for r in rows if r[2] == "log") == real_events + 1 == 16   # + one opening balance
+    assert sum(1 for r in rows if r[2] == "log") == real_events + 1 + real_items == 25
     assert (report.enqueued_opening_balances, report.delivered.opening_balances) == (1, 1)
+    # The seed's own stock writes already owed 8 balances; the backfill owes the 9th (never stocked).
+    assert (report.enqueued_stock, report.delivered.stock_rows) == (1, real_items)
     assert {r[1] for r in rows} == {dev}
     published_ids = {json.loads(r[3]).get("item_id") or json.loads(r[3]).get("value") for r in rows}
     assert not (published_ids & sandbox_ids)
@@ -302,7 +305,7 @@ async def test_backfill_publishes_the_real_inventory_and_never_the_sandbox(scrat
     with engine.connect() as c:
         envelopes = {r[0] for r in c.execute(sa.text(
             "SELECT e.event_id FROM inventory_events e JOIN items i ON i.id = e.item_id WHERE i.owner_id IS NULL"))}
-    published_events = {r[0] for r in rows if r[2] == "log"}
+    published_events = {r[0] for r in rows if r[2] == "log" and json.loads(r[3])["event_type"] != "command"}
     assert envelopes < published_events
     (opening,) = [json.loads(r[3]) for r in rows if r[0] in published_events - envelopes]
     assert (opening["location_context"], opening["command_context"], opening["user"]) == ("LOC-D2", "place", "cloud-app")
@@ -320,6 +323,8 @@ async def test_backfill_twice_publishes_nothing_and_changes_no_byte(scratch, ase
     report = await run(asession, lp.backfill)
     assert (report.enqueued_items, report.enqueued_events, report.enqueued_retires,
             report.enqueued_opening_balances) == (0, 0, 0, 0)
+    # Each balance is owed again, and found unchanged.
+    assert (report.enqueued_stock, report.delivered.unchanged) == (9, 9)
     assert report.delivered.published == 0
     assert relay_rows(engine) == before
 
@@ -385,6 +390,7 @@ async def test_a_new_cloud_write_is_owed_in_its_own_transaction_and_delivered(sc
         c.execute(sa.text("""INSERT INTO inventory_events (event_kind, item_id, to_location_id, quantity,
                              source, requires_override) VALUES ('STOCK_IN', :i, :l, 1, 'manual', false)"""),
                   {"i": ids["IT-STO-HDD-002"], "l": ids["F1"]})
+        # A raw insert moves no stock_levels row, so only the event is owed.
         assert c.execute(sa.text("SELECT count(*) FROM ledger_outbox WHERE published_at IS NULL")).scalar_one() == 1
         tx.rollback()
     with engine.connect() as c:
