@@ -19,7 +19,9 @@ import { ItemsPanel } from "./components/ItemsPanel.tsx";
 import { LogPanel } from "./components/LogPanel.tsx";
 import { HealthPanel } from "./components/HealthPanel.tsx";
 import { SyncPanel } from "./components/SyncPanel.tsx";
-import type { EventRow, ItemRow, StatusView, StoreMeta } from "../service/types.ts";
+import type { CloudSyncStatus, EventRow, ItemRow, StatusView, StoreMeta } from "../service/types.ts";
+import { CloudBadge } from "./components/CloudSyncCard.tsx";
+import { runtimeStory } from "./runtimeStory.ts";
 
 type Tab = "scan" | "status" | "items" | "log" | "sync" | "health";
 
@@ -27,6 +29,8 @@ type Tab = "scan" | "status" | "items" | "log" | "sync" | "health";
 const AUTO_SYNC_MS = 60_000;
 /** The phone's cloud sync: every 30 s while online, and at once on reconnecting. */
 const CLOUD_SYNC_MS = 30_000;
+/** The desktop page reads its main process's cloud status this often (no request leaves). */
+const DESKTOP_CLOUD_FOLLOW_MS = 2_000;
 
 /**
  * Top-level navigation. Six entries: within Hick's and Miller's bound of
@@ -61,6 +65,7 @@ export function App() {
   const [items, setItems] = useState<ItemRow[]>([]);
   const [events, setEvents] = useState<EventRow[]>([]);
   const [storeMeta, setStoreMeta] = useState<StoreMeta | null>(null);
+  const [syncFolder, setSyncFolder] = useState("");
 
   useEffect(() => {
     bootApp().then(setBooted).catch((e) =>
@@ -76,6 +81,7 @@ export function App() {
       booted.service.meta(),
     ]);
     setStatus(s); setItems(i); setEvents(e); setStoreMeta(m);
+    if (booted.service.canSync()) setSyncFolder((await booted.service.syncStatus())?.syncFolder ?? "");
   }, [booted]);
 
   useEffect(() => { void refresh(); }, [refresh]);
@@ -96,8 +102,26 @@ export function App() {
 
   // The phone's cloud relay. Never awaited by anything the person does: a scan
   // is committed to IndexedDB first and the sync catches up when it can.
+  // The desktop's cloud relay runs in its main process, on its own schedule.
+  // The page makes no request: it follows the status and takes in rows the
+  // main process has already written to disk.
+  const [cloud, setCloud] = useState<CloudSyncStatus | null>(null);
   useEffect(() => {
-    if (!booted || !booted.service.canCloudSync()) return;
+    if (!booted || !booted.service.cloudSelfScheduled()) return;
+    let stopped = false;
+    const follow = async () => {
+      const r = await booted.service.takeInCloud().catch(() => null);
+      if (stopped) return;
+      setCloud(booted.service.cloudStatus());
+      if (r && (r.itemsAdded || r.eventsAdded)) await refresh();
+    };
+    void follow();
+    const timer = setInterval(() => void follow(), DESKTOP_CLOUD_FOLLOW_MS);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [booted, refresh]);
+
+  useEffect(() => {
+    if (!booted || !booted.service.canCloudSync() || booted.service.cloudSelfScheduled()) return;
     let stopped = false;
     const once = async () => {
       const s = booted.service.cloudStatus();
@@ -140,9 +164,23 @@ export function App() {
     );
   }
 
+  // Where the data lives and what leaves, in this runtime: the words follow
+  // the facts (the phone build, a bare browser tab, the lab program with or
+  // without cloud sync and a sync folder), never a fixed slogan.
+  const cloudNow = cloud ?? booted.service.cloudStatus();
+  const story = runtimeStory({
+    pwa: booted.pwa,
+    hasHost: Boolean(booted.hostMeta),
+    desktop: booted.service.cloudSelfScheduled(),
+    cloudOn: Boolean(cloudNow?.connected),
+    syncFolder: syncFolder || booted.hostMeta?.syncFolder || "",
+    online,
+  });
+
   if (!user) {
     return (
       <NameGate
+        story={story}
         theme={theme}
         onToggleTheme={toggleTheme}
         onPick={(name) => { booted.service.setUser(name); setUser(name); setTab("scan"); }}
@@ -160,7 +198,7 @@ export function App() {
     <AppShell
       sidebar={
         <Sidebar
-          brand={<SidebarBrand icon={ScanLine} title="SEAR Lab" subtitle="Inventory Ledger · offline" />}
+          brand={<SidebarBrand icon={ScanLine} title="SEAR Lab" subtitle={story.sidebar} />}
           footer={
             <div className="px-3 py-3 shrink-0" style={{ borderTop: "1px solid var(--border-subtle)" }}>
               <div
@@ -209,15 +247,10 @@ export function App() {
       }
       topbar={
         <TopBar title={current.title} titleAs="p">
-          {booted.pwa ? (
-            <Badge variant={online ? "success" : "warning"} dot className="hidden sm:inline-flex">
-              {online ? "Online · cloud sync" : "Offline · on this device"}
-            </Badge>
-          ) : (
-            <Badge variant={booted.degraded ? "warning" : "success"} dot className="hidden sm:inline-flex">
-              {booted.degraded ? "No host · browser only" : "Offline · host connected"}
-            </Badge>
-          )}
+          <span className="hidden sm:inline-flex" data-testid="runtime-pill">
+            <Badge variant={story.pillTone} dot>{story.pill}</Badge>
+          </span>
+          {cloud && <CloudBadge status={cloud} />}
           <ThemeToggle theme={theme} onToggle={toggleTheme} className="touch-target" />
           <div className="hidden lg:flex items-center gap-3">
             <div className="text-right leading-tight">
@@ -293,6 +326,7 @@ export function App() {
           report={booted.report}
           degraded={booted.degraded}
           phone={booted.pwa ? { persistence: booted.persistence, cloud: booted.service.cloudStatus() } : null}
+          desktopCloud={booted.service.cloudSelfScheduled() ? cloudNow : null}
         />
       )}
     </AppShell>

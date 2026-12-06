@@ -11,12 +11,16 @@ on:
       - "desktop/**"
       - "ledger/**"
       - "packages/ui/**"
+      - "backend/app/api/v1/ledger_relay.py"
+      - "backend/scripts/e2e_relay_db.py"
       - ".github/workflows/desktop.yml"
   pull_request:
     paths:
       - "desktop/**"
       - "ledger/**"
       - "packages/ui/**"
+      - "backend/app/api/v1/ledger_relay.py"
+      - "backend/scripts/e2e_relay_db.py"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
 
@@ -65,6 +69,10 @@ jobs:
       - name: Typecheck
         working-directory: desktop
         run: npm run typecheck
+
+      - name: Unit tests (main-process cloud wiring)
+        working-directory: desktop
+        run: npm test
 
       - name: Package
         working-directory: desktop
@@ -145,5 +153,86 @@ jobs:
         if: failure()
         with:
           name: playwright-traces-${{ runner.os }}
+          path: desktop/test-results/
+          retention-days: 7
+
+  # Cloud sync end to end: the desktop program (source build, under Xvfb), a
+  # real backend on a PostgreSQL service container, and the phone build in a
+  # phone-sized Chromium. Linux, because GitHub offers service containers only
+  # there; the program code under test is the same on every platform, and the
+  # Windows and macOS jobs above run the unit tests of the same wiring.
+  cloud-e2e:
+    name: cloud sync (desktop + phone + backend)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: relay_desktop_e2e
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install backend dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            ledger/package-lock.json
+            desktop/package-lock.json
+
+      - name: Build the ledger UI bundle and the phone build
+        working-directory: ledger
+        run: |
+          npm ci
+          npm run build
+          npm run build:pwa
+
+      - name: Install desktop dependencies and build from source
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+
+      # Ubuntu 24.04 blocks the unprivileged user namespaces Chromium's sandbox
+      # uses; the renderer stays sandboxed, as it is on Windows and macOS.
+      - name: Allow Chromium's sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: End-to-end, desktop and phone through the relay
+        working-directory: desktop
+        run: xvfb-run --auto-servernum npm run test:e2e:cloud
+        env:
+          LEDGER_DESKTOP_SOURCE: "1"
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: "5432"
+          POSTGRES_DB: relay_desktop_e2e
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          BACKEND_PYTHON: python
+          SCREENSHOT_DIR: ${{ github.workspace }}/desktop/screenshots-cloud
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-cloud
+          path: desktop/screenshots-cloud/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-traces-cloud
           path: desktop/test-results/
           retention-days: 7

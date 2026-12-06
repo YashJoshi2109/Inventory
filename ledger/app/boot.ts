@@ -14,7 +14,7 @@ import { DEFAULT_CONFIG, type LedgerConfig } from "../service/types.ts";
 import {
   HostMirror, HostPinVerifier, HostSync, NullMirror, probeHost, type HostMeta,
 } from "../bridge/client.ts";
-import { DesktopMirror, DesktopPinVerifier, DesktopSync, desktopApi } from "../bridge/desktop.ts";
+import { DesktopCloud, DesktopMirror, DesktopPinVerifier, DesktopSync, desktopApi } from "../bridge/desktop.ts";
 import { installNetGuard } from "../bridge/netGuard.ts";
 import { CloudSync } from "../service/cloudSync.ts";
 import type { BootstrapReport } from "../service/types.ts";
@@ -75,10 +75,16 @@ export async function bootApp(): Promise<BootedApp> {
   // With a host, the host checks the admin PIN (the hash never leaves
   // config.ini) and carries out the sync folder's file side. Without one there
   // is no config.ini, so admin actions are refused as "no PIN set".
+  // The desktop also syncs through the cloud relay, beside the folder. Its
+  // main process makes those requests and keeps the token; this page only
+  // sees the status and takes in the rows it wrote to disk.
   const service = new LedgerService({
     store, config, mirror,
-    ...(desktop ? { pin: new DesktopPinVerifier(desktop), sync: new DesktopSync(desktop) }
-      : hostMeta ? { pin: new HostPinVerifier(), sync: new HostSync() } : {}),
+    ...(desktop ? {
+      pin: new DesktopPinVerifier(desktop),
+      sync: new DesktopSync(desktop),
+      cloud: new DesktopCloud(desktop, await desktop.cloudStatus()),
+    } : hostMeta ? { pin: new HostPinVerifier(), sync: new HostSync() } : {}),
   });
 
   const report = await service.bootstrap();

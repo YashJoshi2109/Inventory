@@ -119,11 +119,17 @@ The admin PIN never leaves a laptop's `config.ini`, so a phone cannot resolve, v
 It shows the conflict queue read-only; a laptop settles it and the correction rows arrive with
 the next sync.
 
-## The desktop program on the same relay (a follow-up PR)
+## The desktop program on the same relay
 
-The desktop program will also sync to the cloud whenever it is online, in addition to its
-CSV files and the OneDrive sync folder. Nothing in the relay or the client assumes a browser,
-so that PR adds wiring, not a new protocol:
+The desktop program also syncs to the cloud whenever it is online and cloud sync is turned
+on, in addition to its CSV files and the OneDrive sync folder. Off by default. Built in
+`desktop/src/cloud.ts` (details and the network policy: `desktop/README.md`, "Cloud sync"):
+`CloudSync` runs in the main process with Node's `fetch` to one configured origin, the token
+lives in `config.ini` `[cloud]`, pulled rows are appended to `data/synced/cloud/*.csv` by
+`node/folderSync.ts` `importCloudRows`, and the page's `bridge/desktop.ts` `DesktopCloud`
+only reads status and takes those rows in through `readShared`. Disconnect revokes the token
+with the token itself (`DELETE /ledger/devices/{id}`; a device may revoke only its own).
+Nothing in the relay or the client assumed a browser, so this was wiring, not a new protocol:
 
 - **Registration and token.** The same `POST /ledger/devices` (a signed-in user's JWT, once)
   issues the desktop's device token. The main process holds it in its own config, through
@@ -162,13 +168,10 @@ contains `e2e` or `test`, and a Python with `backend/requirements.txt`).
 
 - No physical phone has opened it. Install, camera and storage persistence are proven in
   Chromium only; Safari on iOS is exercised by user agent, not by WebKit.
-- Neither laptop program talks to the relay yet: `host.py` does not, and the desktop program
-  (`desktop/`, which serves the host build `ledger/dist` over `app://`) does not either. So a
-  phone and a laptop meet only once one of them pushes to it. `CloudSync` is plain `fetch` and
-  takes a `cloud` option beside the desktop's `sync` channel in `LedgerService`, so wiring it
-  into `boot.ts`'s desktop branch is a small change. In the phone build, `boot.ts` still takes
-  the desktop branch whenever `window.ledgerDesktop` exists, and the service worker is never
-  registered on a non-http(s) origin or under the desktop program.
+- `host.py` does not talk to the relay; the desktop program does, when cloud sync is on
+  (above). In the phone build, `boot.ts` still takes the desktop branch whenever
+  `window.ledgerDesktop` exists, and the service worker is never registered on a
+  non-http(s) origin or under the desktop program.
 - The cloud dashboard does not read `ledger_rows` yet (Phase 5's other half).
 - Restoring a phone's own rows from the relay after its IndexedDB is wiped is not built; the
   shortfall is reported instead (and `navigator.storage.persist()` is requested to make it

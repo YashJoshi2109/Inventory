@@ -15,12 +15,18 @@ import {
 import { FolderInstall } from "../../node/folderSync.ts";
 import { LocalPinVerifier, webCryptoKdf } from "../../service/pin.ts";
 import { LedgerService } from "../../service/ledgerService.ts";
-import { DEFAULT_CONFIG, type HostMeta } from "../../service/types.ts";
+import { DEFAULT_CONFIG, type CloudSyncStatus, type HostMeta } from "../../service/types.ts";
 import { MemoryLedgerStore } from "../../store/memory.ts";
 import { hashPin } from "../../core/pin.ts";
 
 const PIN = "246810";
 let root: string;
+
+/** Cloud sync off: the desktop's default (desktop/src/cloud.ts covers it switched on). */
+const cloudOff = (id: string): CloudSyncStatus => ({
+  connected: false, deviceId: id, label: "", endpoint: "", online: true, lastSyncedUtc: null,
+  lastAttemptUtc: null, lastError: null, cursor: 0, requests: 0, host: "desktop", generation: 0, notice: null,
+});
 
 /** What desktop/src/main.ts answers, minus Electron. */
 function fakeMain(id: string, dataDir: string, pinHash: string, folder = ""): DesktopApi & { picks: string[] } {
@@ -45,6 +51,10 @@ function fakeMain(id: string, dataDir: string, pinHash: string, folder = ""): De
     sync: () => ipc(files.sync()),
     readShared: () => ipc(files.readShared()),
     publishCheckpoint: (p, f) => ipc(files.publishCheckpoint(p, f)),
+    cloudStatus: () => ipc(cloudOff(id)),
+    cloudConnect: () => Promise.reject(new Error("no relay in this test")),
+    cloudDisconnect: () => ipc(cloudOff(id)),
+    cloudSync: () => Promise.reject(new Error("no relay in this test")),
   };
 }
 

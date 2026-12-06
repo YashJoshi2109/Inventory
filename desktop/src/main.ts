@@ -9,7 +9,10 @@
  *     ledger/node/folderSync.ts, which is built from ledger/core);
  *   - carries out the sync folder's file side with the same planners;
  *   - checks the admin PIN, so the hash never reaches the renderer;
- *   - refuses every network request the window tries to make.
+ *   - refuses every network request the window tries to make;
+ *   - when the person turns cloud sync on, runs the cloud relay client
+ *     (cloud.ts) here, with Node's fetch, to the one configured origin only.
+ *     Off by default, and then this process makes no request either.
  *
  * The renderer gets exactly ledger/bridge/desktop.ts's DesktopApi, through
  * preload.ts. Every handler below checks that the call came from the ledger
@@ -17,7 +20,7 @@
  * side of this boundary.
  */
 import {
-  app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, screen, session, shell,
+  app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, protocol, screen, session, shell,
   type IpcMainInvokeEvent, type MenuItemConstructorOptions,
 } from "electron";
 import { existsSync, readFileSync } from "node:fs";
@@ -31,6 +34,7 @@ import { AdminPin } from "./adminPin.ts";
 import { resolvePaths, type Paths } from "./paths.ts";
 import { loadWindowState, saveWindowState, type WindowState } from "./windowState.ts";
 import { CH } from "./channels.ts";
+import { CloudController } from "./cloud.ts";
 
 const SCHEME = "app";
 const UI_HOST = "ledger";
@@ -109,6 +113,7 @@ const blockedRequests: string[] = [];
 let config: ConfigFile;
 let pin: AdminPin;
 let install: FolderInstall;
+let cloud: CloudController;
 let mainWindow: BrowserWindow | null = null;
 let pinWindow: BrowserWindow | null = null;
 
@@ -228,12 +233,15 @@ function registerIpc(): void {
 
   ui(CH.meta, async () => ({ ...meta(), lastSyncedUtc: (await install.status()).lastSyncedUtc }));
   ui(CH.readAll, () => install.readAll());
-  ui(CH.write, (rows) => {
+  ui(CH.write, async (rows) => {
     const r = (rows ?? {}) as { items?: unknown; events?: unknown };
-    return install.write({
+    const written = await install.write({
       items: asRows<ItemRow>(r.items, ITEM_COLUMNS),
       events: asRows<EventRow>(r.events, EVENT_COLUMNS),
     });
+    // The scan is on disk; the cloud catches up a few seconds later, if on.
+    if (written.itemsWritten || written.eventsWritten) cloud.nudge();
+    return written;
   });
   ui(CH.verifyPin, (p) => pin.verify(asString(p, 256)));
   ui(CH.syncStatus, () => install.status());
@@ -260,6 +268,12 @@ function registerIpc(): void {
     };
     return install.publishCheckpoint(asString(p, 256), checked);
   });
+  // Cloud sync. The page gets status and reports, never the device token; the
+  // password passes through once, to connect, and is not kept.
+  ui(CH.cloudStatus, () => cloud.status());
+  ui(CH.cloudConnect, (u, p, label) => cloud.connect(asString(u, 256).trim(), asString(p, 1024), asString(label ?? "", 100).trim()));
+  ui(CH.cloudDisconnect, () => cloud.disconnect());
+  ui(CH.cloudSync, () => cloud.syncNow());
 
   const dlg = (channel: string, fn: (...args: unknown[]) => unknown) =>
     ipcMain.handle(channel, (event, ...args) => { assertFrom(event, DIALOG_HOST); return fn(...args); });
@@ -365,6 +379,7 @@ function whereIsMyData(): void {
       `  items_${config.get("device_id")}.csv, log_${config.get("device_id")}.csv`,
       `Settings: ${paths.config}`,
       `Sync folder: ${config.get("sync_folder") || "(none chosen; Sync tab)"}`,
+      `Cloud sync: ${cloud.enabled() ? `on, to ${cloud.status().endpoint}; pulled rows in data/synced/cloud` : "off"}`,
       "",
       "Back up by copying the data folder. Never edit a ledger by hand: corrections are new rows.",
     ].join("\n"),
@@ -442,6 +457,19 @@ if (!app.requestSingleInstanceLock()) {
       syncFolder: config.get("sync_folder"),
       pin,
     });
+    cloud = new CloudController({
+      settings: { get: (k) => config.getIn("cloud", k), set: (e) => config.setIn("cloud", e) },
+      deviceId: config.get("device_id"),
+      install,
+      // Node's fetch, not Chromium's: these requests never pass the session's
+      // webRequest filter, so cloud.ts enforces the policy itself.
+      fetchImpl: globalThis.fetch,
+      isOnline: () => net.isOnline(),
+      onRefused: (line) => { if (blockedRequests.length < 500) blockedRequests.push(line); },
+    });
+    (globalThis as Record<string, unknown>).__ledgerCloud = cloud;
+    cloud.start();
+    powerMonitor.on("resume", () => cloud.tick());
     app.setAboutPanelOptions({
       applicationName: "Inventory Ledger",
       applicationVersion: app.getVersion(),

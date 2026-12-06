@@ -10,6 +10,12 @@
  *     [locations]
  *     LOC-ZONE-A = Door
  *
+ *     [cloud]                      only once cloud sync has been turned on
+ *     base_url = https://<cloud app>/api/v1     optional; the lab's cloud app by default
+ *     device_token = ldt_...       this computer's relay token (cloud.ts); never sent to the page
+ *
+ * host.py ignores [cloud].
+ *
  * Key case is preserved (host.py sets optionxform = str), `=` and `:` both
  * separate, and `#` / `;` lines are comments. Plain node:fs, no I/O outside
  * the path it is given.
@@ -93,6 +99,18 @@ export class ConfigFile {
 
   set(key: string, value: string): void {
     this.section("app").set(key, value);
+    this.save();
+  }
+
+  /** A key in another section, e.g. [cloud]; "" when absent. */
+  getIn(section: string, key: string): string { return (this.ini.get(section)?.get(key) ?? "").trim(); }
+
+  /** Several keys in one section, saved once. An empty section is not written until a key has a value. */
+  setIn(section: string, entries: Record<string, string>): void {
+    const s = this.ini.get(section);
+    if (!s && Object.values(entries).every((v) => v === "")) return;
+    const target = s ?? this.section(section);
+    for (const [k, v] of Object.entries(entries)) target.set(k, v);
     this.save();
   }
 

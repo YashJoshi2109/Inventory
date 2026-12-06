@@ -242,6 +242,21 @@ export interface CloudSyncStatus {
    * this is the number that says how much left the device, and when.
    */
   requests: number;
+  /**
+   * Which kind of device this is. "desktop" when the desktop program's main
+   * process runs the relay client (it keeps the token; the page sees only this
+   * status); absent on a phone.
+   */
+  host?: "desktop";
+  /** Desktop: false when the last attempt could not reach the cloud at all. */
+  reachable?: boolean;
+  /**
+   * Desktop: goes up each time rows pulled from the cloud were written to
+   * data/synced/cloud/, so the page knows to take them in without a request.
+   */
+  generation?: number;
+  /** Desktop: what the last connect or disconnect did, in a sentence. */
+  notice?: string | null;
 }
 
 /** What one cloud sync did. */
@@ -278,6 +293,15 @@ export type ImportRows = (rows: { items: ItemRow[]; events: EventRow[] }) => Pro
 export interface CloudChannel {
   status(): CloudSyncStatus;
   connect(username: string, password: string, label: string): Promise<CloudSyncStatus>;
-  disconnect(): void;
+  /** Forget the token here (a phone), or revoke it at the relay and forget it (the desktop). */
+  disconnect(): void | Promise<void>;
   sync(local: { items: ItemRow[]; events: EventRow[] }, importRows: ImportRows): Promise<CloudSyncReport>;
+  /**
+   * True when the channel syncs on its own schedule (the desktop's main
+   * process), so the page never starts a background request itself; it only
+   * takes in what has already arrived, with `takeIn`.
+   */
+  readonly selfScheduled?: boolean;
+  /** Rows the channel already holds that the store may lack. No network. */
+  takeIn?(importRows: ImportRows): Promise<{ itemsAdded: number; eventsAdded: number; collisions: string[] }>;
 }

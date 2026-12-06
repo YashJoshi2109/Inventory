@@ -7,7 +7,8 @@ import { defineConfig } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "./e2e",
-  testIgnore: /screenshots\.spec\.ts/,
+  // cloud.spec.ts needs a backend and PostgreSQL: playwright.cloud.config.ts.
+  testIgnore: /(screenshots|cloud)\.spec\.ts/,
   fullyParallel: false,
   workers: 1,
   reporter: [["list"]],
