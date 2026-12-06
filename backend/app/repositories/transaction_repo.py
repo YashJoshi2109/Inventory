@@ -170,22 +170,67 @@ class StockLevelRepository(BaseRepository[StockLevel]):
         super().__init__(StockLevel, session)
 
     async def get_by_item_location(self, item_id: int, location_id: int) -> StockLevel | None:
+        """The row as the database holds it now, not as an earlier read of this session left it."""
         result = await self.session.execute(
             select(StockLevel).where(
                 StockLevel.item_id == item_id,
                 StockLevel.location_id == location_id,
-            )
+            ).execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
+    async def lock_item(self, item_id: int) -> dict[int, Decimal]:
+        """Lock every stock row of an item until the transaction ends; location id -> quantity.
+
+        Every writer (the inventory service, the ledger ingester) takes these
+        locks first and in the same order, (item_id, location_id), so two
+        writers of one item queue rather than deadlock, and each checks a
+        source quantity against what is really there.
+        """
+        if self.session.bind.dialect.name != "postgresql":
+            rows = await self.session.execute(
+                select(StockLevel.location_id, StockLevel.quantity).where(StockLevel.item_id == item_id))
+            return {loc: Decimal(q) for loc, q in rows.all()}
+        rows = await self.session.execute(
+            select(StockLevel).where(StockLevel.item_id == item_id)
+            .order_by(StockLevel.location_id).with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return {sl.location_id: Decimal(sl.quantity) for sl in rows.scalars().all()}
+
     async def upsert(self, item_id: int, location_id: int, delta: Decimal) -> StockLevel:
+        """Add ``delta`` to a balance in one statement: never a read-then-write of an absolute value.
+
+        A read followed by ``quantity = <what I read> + delta`` loses any
+        change committed between the two (a ledger ingest, another request);
+        ``quantity = stock_levels.quantity + delta`` cannot.
+        """
+        now = datetime.now(timezone.utc)
+        if self.session.bind.dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as dialect_insert
+        else:
+            from sqlalchemy.dialects.sqlite import insert as dialect_insert  # type: ignore[assignment]
+        stmt = dialect_insert(StockLevel).values(
+            item_id=item_id, location_id=location_id, quantity=delta, last_event_at=now,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[StockLevel.item_id, StockLevel.location_id],
+            set_={"quantity": StockLevel.quantity + stmt.excluded.quantity, "last_event_at": now},
+        ).returning(StockLevel.id)
+        await self.session.flush()
+        sid = (await self.session.execute(stmt)).scalar_one()
+        sl = (await self.session.execute(
+            select(StockLevel).where(StockLevel.id == sid).execution_options(populate_existing=True)
+        )).scalar_one()
+        return sl
+
+    async def set_quantity(self, item_id: int, location_id: int, quantity: Decimal) -> StockLevel:
+        """Set a balance to an absolute count (an adjustment). Call lock_item first."""
         sl = await self.get_by_item_location(item_id, location_id)
         if sl is None:
-            sl = StockLevel(item_id=item_id, location_id=location_id, quantity=delta)
-            self.session.add(sl)
-        else:
-            sl.quantity += delta
-            sl.last_event_at = datetime.now(timezone.utc)
+            return await self.upsert(item_id, location_id, quantity)
+        sl.quantity = quantity
+        sl.last_event_at = datetime.now(timezone.utc)
         await self.session.flush()
         return sl
 
