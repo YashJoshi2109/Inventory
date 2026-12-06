@@ -1,0 +1,235 @@
+name: release
+
+# Publishes a desktop release: builds and tests Windows and macOS with the same
+# reusable workflow CI uses (desktop-build.yml), writes latest.json with every
+# file's size and SHA-256, uploads the files to Google Cloud Storage for the
+# public download page (/download), and creates a GitHub Release for the team.
+# The procedure is in desktop/RELEASING.md.
+#
+#   push a tag vX.Y.Z      a real release. Fails before building if the tag is
+#                          not semver or the DOWNLOADS_BUCKET variable is unset.
+#   workflow_dispatch      a version and a dry_run switch (default on). A dry
+#                          run builds, tests and writes latest.json as an
+#                          artifact, and uploads nothing.
+#   pull_request           a dry run whenever this release path changes, so it
+#                          is proven before it is needed.
+#
+# Storage layout (gs://$DOWNLOADS_BUCKET):
+#   desktop/<version>/InventoryLedger-win-x64.zip     Cache-Control: public, max-age=31536000, immutable
+#   desktop/<version>/InventoryLedger.exe             (same)
+#   desktop/<version>/InventoryLedger-mac-arm64.dmg   (same)
+#   desktop/<version>/InventoryLedger-mac-arm64.zip   (same)
+#   desktop/<version>/SHA256SUMS.txt                  (same)
+#   desktop/<version>/latest.json                     (same)
+#   desktop/latest.json                               Cache-Control: no-cache (stable releases only)
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, semver without the v (e.g. 1.2.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Build, test and write latest.json, but upload nothing and create no GitHub Release"
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/workflows/desktop-build.yml"
+      - "desktop/scripts/release-manifest.ts"
+      - "desktop/src/releaseManifest.ts"
+
+permissions:
+  contents: read
+
+# One release at a time per ref; never cancel a publish halfway.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOWNLOADS_BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
+
+jobs:
+  plan:
+    name: version and mode
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      base-url: ${{ steps.plan.outputs.base_url }}
+      updates-url: ${{ steps.plan.outputs.updates_url }}
+    steps:
+      - id: plan
+        name: Work out the version and whether this run publishes
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          case "$EVENT" in
+            push)
+              version="${REF_NAME#v}"
+              publish=true ;;
+            workflow_dispatch)
+              version="${INPUT_VERSION#v}"
+              if [ "$INPUT_DRY_RUN" = "true" ]; then publish=false; else publish=true; fi ;;
+            *)
+              # A pull request: prove the path with a version nobody will ship.
+              version="0.0.0-dryrun.${RUN_NUMBER}"
+              publish=false ;;
+          esac
+          if ! [[ "$version" =~ $semver ]]; then
+            echo "::error title=Not a release version::'$version' is not semver (X.Y.Z or X.Y.Z-pre). Tag releases as vX.Y.Z."
+            exit 1
+          fi
+          if [ "$publish" = "true" ] && [ -z "$DOWNLOADS_BUCKET" ]; then
+            echo "::error title=DOWNLOADS_BUCKET is not set::Set the repository variable DOWNLOADS_BUCKET (Settings > Secrets and variables > Actions > Variables) to the downloads bucket, e.g. sierlab-inv-downloads. Nothing was built or uploaded. To build without publishing, run this workflow by hand with dry_run on."
+            exit 1
+          fi
+          if [ -n "$DOWNLOADS_BUCKET" ]; then
+            if ! [[ "$DOWNLOADS_BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$ ]]; then
+              echo "::error title=DOWNLOADS_BUCKET is not a bucket name::'$DOWNLOADS_BUCKET'"
+              exit 1
+            fi
+            public="https://storage.googleapis.com/${DOWNLOADS_BUCKET}"
+          else
+            # Dry run with no bucket: the URLs in the artifact point nowhere real.
+            public="https://storage.googleapis.com/DOWNLOADS_BUCKET-not-set"
+          fi
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true
+          {
+            echo "version=$version"
+            echo "publish=$publish"
+            echo "prerelease=$prerelease"
+            echo "base_url=$public/desktop/$version"
+            echo "updates_url=$public/desktop/latest.json"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Desktop release $version"
+            if [ "$publish" = "true" ]; then
+              echo "Publishing to \`gs://$DOWNLOADS_BUCKET/desktop/$version/\` and creating GitHub Release \`v$version\`."
+            elif [ -z "$DOWNLOADS_BUCKET" ]; then
+              echo "**Dry run.** DOWNLOADS_BUCKET is not set, so nothing is uploaded and no GitHub Release is created. latest.json is kept as the \`release-manifest\` artifact."
+            else
+              echo "**Dry run.** Nothing is uploaded and no GitHub Release is created. latest.json is kept as the \`release-manifest\` artifact."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: build
+    needs: plan
+    uses: ./.github/workflows/desktop-build.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      updates-url: ${{ needs.plan.outputs.updates-url }}
+      retention-days: ${{ needs.plan.outputs.publish == 'true' && 30 || 3 }}
+
+  publish:
+    name: ${{ needs.plan.outputs.publish == 'true' && 'manifest and publish' || 'manifest (dry run, no upload)' }}
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: InventoryLedger-windows
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: InventoryLedger-macos
+          path: dist
+
+      - name: Write latest.json and SHA256SUMS.txt
+        working-directory: desktop
+        env:
+          BASE_URL: ${{ needs.plan.outputs.base-url }}
+        run: |
+          node --experimental-strip-types scripts/release-manifest.ts \
+            --dir "$GITHUB_WORKSPACE/dist" --version "$VERSION" \
+            --base-url "$BASE_URL" --out "$GITHUB_WORKSPACE/manifest"
+          cp "$GITHUB_WORKSPACE/manifest/SHA256SUMS.txt" "$GITHUB_WORKSPACE/dist/"
+          cp "$GITHUB_WORKSPACE/manifest/latest.json" "$GITHUB_WORKSPACE/dist/"
+          {
+            echo '```'
+            cat "$GITHUB_WORKSPACE/manifest/SHA256SUMS.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest
+          path: manifest/
+          retention-days: 30
+
+      - name: Dry run, nothing uploaded
+        if: env.PUBLISH != 'true'
+        run: |
+          echo "::notice title=Dry run::Built, tested and wrote latest.json for $VERSION. Nothing was uploaded and no GitHub Release was created."
+
+      - name: Authenticate to Google Cloud
+        if: env.PUBLISH == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up gcloud
+        if: env.PUBLISH == 'true'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      # A published version is immutable: its files are cached for a year, so
+      # replacing them would leave different people with different bytes under
+      # one name and hash. Cut a new version instead.
+      - name: Refuse to overwrite a published version
+        if: env.PUBLISH == 'true'
+        run: |
+          if gcloud storage ls "gs://$DOWNLOADS_BUCKET/desktop/$VERSION/" >/dev/null 2>&1; then
+            echo "::error title=Version already published::gs://$DOWNLOADS_BUCKET/desktop/$VERSION/ exists. Bump the version and tag again."
+            exit 1
+          fi
+
+      - name: Upload the versioned files (long cache)
+        if: env.PUBLISH == 'true'
+        run: |
+          gcloud storage cp dist/* "gs://$DOWNLOADS_BUCKET/desktop/$VERSION/" \
+            --cache-control="public, max-age=31536000, immutable"
+          gcloud storage ls -l "gs://$DOWNLOADS_BUCKET/desktop/$VERSION/"
+
+      # Last, so the page and the update check never point at files that are
+      # not there yet. A pre-release stays in its own folder only.
+      - name: Point desktop/latest.json at this version (no-cache)
+        if: env.PUBLISH == 'true' && env.PRERELEASE != 'true'
+        run: |
+          gcloud storage cp manifest/latest.json "gs://$DOWNLOADS_BUCKET/desktop/latest.json" \
+            --cache-control="no-cache, max-age=0" --content-type="application/json"
+          echo "::notice title=Published::https://storage.googleapis.com/$DOWNLOADS_BUCKET/desktop/latest.json now names $VERSION"
+
+      - name: Create the GitHub Release (private, for the team)
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--generate-notes --title "Inventory Ledger $VERSION")
+          [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
+          # A manual run has no tag yet: create it on the commit that was built.
+          gh release create "v$VERSION" dist/* "${flags[@]}" --target "$GITHUB_SHA"
