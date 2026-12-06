@@ -96,6 +96,9 @@ async def reset_sandbox(
             text(f"DELETE FROM {tbl} WHERE item_id IN (SELECT id FROM items WHERE owner_id = :uid)"),
             {"uid": uid},
         )
+    # inventory_events refuses DELETE (migration 013) unless the transaction
+    # says it is a sandbox reset. SET LOCAL ends with this transaction.
+    await session.execute(text("SET LOCAL app.inventory_event_delete = 'sandbox-reset'"))
     await session.execute(text("DELETE FROM inventory_events WHERE actor_id = :uid"), {"uid": uid})
     await session.execute(text("DELETE FROM items WHERE owner_id = :uid"), {"uid": uid})
     await session.execute(text("DELETE FROM categories WHERE owner_id = :uid"), {"uid": uid})

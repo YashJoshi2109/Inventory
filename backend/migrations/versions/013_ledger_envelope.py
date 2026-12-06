@@ -13,7 +13,8 @@ Ordering matters here and the steps are not interchangeable:
   5. advance the sequence past the backfilled values
   6. only now add NOT NULL and UNIQUE
   7. install the trigger
-  8. refuse UPDATE and DELETE, which the model only claimed in a docstring
+  8. refuse UPDATE and DELETE, which the model only claimed in a docstring -
+     except the three the application really performs (see step 8)
 
 Adding NOT NULL before the backfill fails on any table with rows, and
 installing the trigger before the backfill does nothing for the rows already
@@ -164,13 +165,27 @@ def upgrade() -> None:
     # ── 8. enforce append-only, which was previously only a docstring ────────
     # "Never update or delete rows; adjustments create new ADJUSTMENT events"
     # has been in the model since it was written, and nothing stopped either.
-    # Nothing in the application does it today - checked - so this refuses
-    # something no code path performs, which is the cheapest moment to add it.
     #
-    # occurred_at is deliberately excluded from the refusal: nothing should
-    # change it either, but a blanket UPDATE ban would also block a future
-    # migration that needs to rewrite a column, and a guard that blocks
-    # maintenance gets dropped. Corrections go in as new ADJUSTMENT rows.
+    # Three things the application DOES do would hit a blanket refusal. The
+    # first version of this migration said nothing did - "checked" - and
+    # that check had missed all three, found 2026-10-01 before any deploy:
+    #
+    #   * deleting a user, or a location: actor_id, override_approved_by and
+    #     from/to_location_id are ON DELETE SET NULL, so Postgres itself
+    #     UPDATEs the events that pointed at it. Refusing that would make
+    #     every user or location that ever appeared in an event undeletable.
+    #     Allowed only when the update comes from that foreign-key action
+    #     (pg_trigger_depth() > 1: the RI trigger is what is running it) AND
+    #     changes nothing but those references, to NULL. A person typing
+    #     UPDATE ... SET actor_id = NULL is still refused.
+    #   * the sandbox reset (api/v1/sandbox.py) deletes a demo user's events.
+    #     Allowed only inside a transaction that has said so with
+    #     SET LOCAL app.inventory_event_delete = 'sandbox-reset', which ends
+    #     with that transaction.
+    #
+    # Everything else - changing a quantity, a kind, an item, a time - is
+    # refused. Corrections go in as new ADJUSTMENT rows.
+    #
     # `RAISE ... USING MESSAGE =` rather than RAISE's own % placeholders:
     # this SQL travels through SQLAlchemy and psycopg2, whose paramstyle is
     # also %, and whether a literal % survives depends on whether parameters
@@ -180,7 +195,29 @@ def upgrade() -> None:
     op.execute("""
         CREATE OR REPLACE FUNCTION inventory_event_append_only()
         RETURNS trigger AS $$
+        DECLARE
+            refs text[] := ARRAY['actor_id', 'override_approved_by',
+                                 'from_location_id', 'to_location_id'];
         BEGIN
+            IF TG_OP = 'UPDATE'
+               AND pg_trigger_depth() > 1
+               AND (to_jsonb(NEW) - refs) = (to_jsonb(OLD) - refs)
+               AND (NEW.actor_id IS NULL
+                    OR NEW.actor_id IS NOT DISTINCT FROM OLD.actor_id)
+               AND (NEW.override_approved_by IS NULL
+                    OR NEW.override_approved_by IS NOT DISTINCT FROM OLD.override_approved_by)
+               AND (NEW.from_location_id IS NULL
+                    OR NEW.from_location_id IS NOT DISTINCT FROM OLD.from_location_id)
+               AND (NEW.to_location_id IS NULL
+                    OR NEW.to_location_id IS NOT DISTINCT FROM OLD.to_location_id)
+            THEN
+                RETURN NEW;
+            END IF;
+            IF TG_OP = 'DELETE'
+               AND current_setting('app.inventory_event_delete', true) = 'sandbox-reset'
+            THEN
+                RETURN OLD;
+            END IF;
             RAISE EXCEPTION USING MESSAGE =
                 'inventory_events is append-only (attempted ' || TG_OP ||
                 ' on event_id ' || COALESCE(OLD.event_id, '?') || '). ' ||
