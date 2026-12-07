@@ -88,6 +88,23 @@ commit `b7191a9`:
 - **Half met:** 10 (no real RFID team ledger yet).
 - **Scanned, but not by the named tool:** 8.
 
+### Since this position (2026-12-07)
+
+More software evidence, no new hardware evidence. No position in the table above changes.
+
+- **Test 3.** RFID input now exists in software: the window engine (`core/rfid.ts`) is
+  cross-validated against the vendored `reader_pipeline.py` (10 scripts, 17 observations, 0
+  disagreements); ItemTest and Zebra imports on every build; on the desktop, a local push
+  endpoint for handheld bridges and an LLRP client tested against a simulated R700 (PR #33). No
+  physical reader has been used.
+- **Test 10.** Handheld scans keep their reader fields, and imported and live observations are
+  written as EPC rows. Still no real RFID team ledger.
+- **Test 11.** Two devices and the cloud conflicting on one item are held by the cloud ingester,
+  resolved by a cloud admin with void rows, and converge (`e2e-pwa/twoway.spec.ts`,
+  `backend/tests/test_ledger_ingest.py`, PR #31). Still not on two laptops.
+- The cycle count now marks missing items, and new item ids are `ITM-<install>-<n>`; the
+  `id-collision` note below applies to older rows only.
+
 ### Still open after Gate 4
 
 - An `id-collision` queue entry (one `item_id` added on two devices) has no resolution
