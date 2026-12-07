@@ -117,7 +117,7 @@ export interface IngestState {
 
 export type ReviewKind =
   | "conflict" | "unknown_item" | "unknown_location" | "ambiguous_shelf" | "insufficient_stock"
-  | "no_shelf" | "count_mismatch" | "missing" | "retired_item" | "id_collision" | "possible_duplicate" | "foreign_item"
+  | "no_shelf" | "count_mismatch" | "missing" | "retired_item" | "id_collision" | "possible_duplicate" | "foreign_item" | "future_dated"
   | "malformed" | "unsupported" | "reversal_blocked";
 
 export interface ReviewEvent {

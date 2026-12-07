@@ -1585,3 +1585,120 @@ def test_r2_the_migration_gives_up_on_a_held_lock_instead_of_stalling_requests()
         with server.connect() as c:
             c.execute(sa.text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
         server.dispose()
+
+
+# -- row shapes of ledger/docs/ROW_SHAPES.md, end to end ------------------------------------------------
+
+async def test_shapes_a_retire_with_its_reason_row_and_a_restore(lab, client):
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    add = phone.item(1, description="Thermal camera", serial_number="T-0042")
+    await phone.push([], [add])
+    lid = add["item_id"]
+    assert lid == "ITM-PHONE1-0001"                       # ITM-<install>-NNNN
+    retire = phone.item(2, item_id=lid, action="retire", description="Thermal camera", serial_number="T-0042",
+                        datetime_utc="2026-12-06T10:01:00Z")
+    reason = phone.event(event_type="command", value=lid, command_context="retire",
+                         notes=f"item_id={lid}; broken lens", datetime_utc="2026-12-06T10:01:00Z")
+    await phone.push([reason], [retire])
+    rec = ingest_records(lab)
+    assert rec[reason["event_id"]][0] == "skipped" and rec[retire["event_id"]][0] == "applied"
+    assert lab.one("SELECT is_active FROM items WHERE ledger_item_id = :l", l=lid) is False
+    # A restore is a revise of a retired item: re-activating is a cloud admin's call, so it is held.
+    restore = phone.item(3, item_id=lid, action="revise", description="Thermal camera", serial_number="T-0042",
+                         datetime_utc="2026-12-06T10:02:00Z")
+    why = phone.event(event_type="command", value=lid, command_context="restore",
+                      notes=f"item_id={lid}; repaired", datetime_utc="2026-12-06T10:02:00Z")
+    await phone.push([why], [restore])
+    assert ingest_records(lab)[restore["event_id"]][0] == "held"
+    assert lab.one("SELECT is_active FROM items WHERE ledger_item_id = :l", l=lid) is False
+
+
+async def test_shapes_a_relabel_adds_the_new_tag_and_keeps_the_old_label(lab, client):
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    add = phone.item(1, description="Thermal camera", serial_number="T-0042")
+    await phone.push([], [add])
+    epc = "3474257BF7194E4000001A99"
+    relabel = phone.item(2, item_id=add["item_id"], action="revise", description="Thermal camera",
+                         serial_number="T-0042", epc=epc, datetime_utc="2026-12-06T10:01:00Z")
+    link = phone.event(event_type="command", value=epc, command_context="relabel",
+                       notes=f"item_id={add['item_id']}; from=T-0042; epc={epc}", datetime_utc="2026-12-06T10:01:00Z")
+    await phone.push([link], [relabel])
+    codes = sorted(v for (v,) in lab.all("""SELECT b.barcode_value FROM item_barcodes b JOIN items i ON i.id = b.item_id
+                                             WHERE i.ledger_item_id = :l""", l=add["item_id"]))
+    assert codes == [epc, "T-0042"]
+    assert ingest_records(lab)[link["event_id"]][0] == "skipped"
+
+
+async def test_shapes_an_identifier_clash_with_a_cloud_item_is_held(lab, client):
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    relabel = phone.item(1, description="Walkie", epc=WALKIE)          # a code a cloud item already carries
+    await phone.push([], [relabel])
+    assert lab.one("SELECT kind FROM ledger_review WHERE status = 'open'") == "possible_duplicate"
+
+
+async def test_shapes_a_cycle_count_with_its_scans_verdicts_and_end(lab, client):
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    start = phone.event(event_type="command", value="CMD-CYCLE-COUNT", location_context="LOC-C1",
+                        command_context="cycle-count")
+    seen = phone.event(value=THERM, location_context="LOC-C1", command_context="count",
+                       datetime_utc="2026-12-06T10:00:10Z")
+    missing = phone.event(event_type="command", value=lab.lid("IT-RFID-ANT-001"), location_context="LOC-C1",
+                          command_context="missing",
+                          notes="not scanned in the cycle count started 2026-12-06T10:00:00Z",
+                          datetime_utc="2026-12-06T10:00:20Z")
+    done = phone.event(event_type="command", value="CMD-DONE", location_context="LOC-C1", command_context="done",
+                       notes="1 counted; 1 missing", datetime_utc="2026-12-06T10:00:20Z")
+    await phone.push([start, seen, missing, done])
+    rec = ingest_records(lab)
+    assert (rec[start["event_id"]][0], rec[seen["event_id"]][0], rec[missing["event_id"]][0],
+            rec[done["event_id"]][0]) == ("skipped", "applied", "held", "skipped")
+    assert lab.one("SELECT event_kind FROM inventory_events WHERE event_id = :e", e=seen["event_id"]) == "CYCLE_COUNT"
+    assert lab.stock("IT-RFID-ANT-001") == {"C1": Decimal(2)}            # a missing verdict never removes stock
+
+
+async def test_shapes_rfid_observations_and_settings_move_nothing(lab, client):
+    await set_mode(client, lab, "on")
+    reader = await Device(client, lab, "PHONE1").register()
+    rows = [reader.event(event_type="observation", value="3074257BF7194E4000001A85", location_context=loc,
+                         user="", reader_id="impinj-r700", antenna_id="1", avg_rssi_dbm="-54.2", read_count="9",
+                         window_start_utc="2026-12-06T09:59:58Z", window_end_utc="2026-12-06T10:00:00Z",
+                         confidence="0.87", notes=note)
+            for loc, note in (("LOC-ZONE-A", "appeared"), ("LOC-ZONE-B", "moved"), ("", "lost"))]
+    rows.append(reader.event(event_type="command", value="1=LOC-ZONE-A; 2=LOC-ZONE-B", command_context="antenna_map",
+                             notes="tuning: w1=0.1; w2=1.5"))
+    await reader.push(rows)
+    assert {ingest_records(lab)[r["event_id"]][0] for r in rows} == {"skipped"}
+    assert lab.one("SELECT count(*) FROM inventory_events WHERE device_id = 'PHONE1'") == 0
+
+
+async def test_shapes_a_handheld_scan_applies_like_any_scan(lab, client):
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    scan = phone.event(event_type="gtin", value=WALKIE, location_context="LOC-A1", command_context="place",
+                       reader_id="zebra-mc3300r", antenna_id="1", avg_rssi_dbm="-61.0", read_count="2",
+                       window_start_utc="2026-12-06T09:59:59Z", window_end_utc="2026-12-06T10:00:00Z",
+                       notes="tid=E2801170")
+    await phone.push([scan])
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(2), "A1": Decimal(1)}
+
+
+async def test_shapes_a_row_dated_in_the_future_is_held_and_retried_when_its_time_comes(lab, client):
+    await set_mode(client, lab, "on")
+    phone = await Device(client, lab, "PHONE1").register()
+    ahead = phone.event(value=WALKIE, location_context="LOC-A1", command_context="place",
+                        datetime_utc=now_utc(3600))
+    await phone.push([ahead])
+    assert lab.one("SELECT kind FROM ledger_review WHERE status = 'open'") == "future_dated"
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(3)}
+    from app.services import ledger_ingest as ingest_module
+    original = ingest_module.FUTURE_ROW_SLACK
+    try:
+        ingest_module.FUTURE_ROW_SLACK = timedelta(hours=2)            # as if the hour had passed
+        await lab.run(li.ingest, dry_run=False)
+    finally:
+        ingest_module.FUTURE_ROW_SLACK = original
+    assert lab.stock("WC-WALKIE-001") == {"F1": Decimal(2), "A1": Decimal(1)}

@@ -52,9 +52,11 @@ def test_control_rows_and_rfid_observations_never_move_stock(et):
     assert isinstance(m.classify_log_row(row(event_type=et, location_context="LOC-A1")), Skip)
 
 
-def test_a_cloud_stock_row_is_a_command_row_and_is_skipped():
-    stock = pub.stock_row("INV-X-000009", "INV-X", 9, T, "ITM-X-0001", {"LOC-A1": Decimal(2)}, "pcs")
-    assert isinstance(m.classify_log_row(stock), Skip)
+def test_a_stock_row_from_a_device_is_held_never_applied():
+    # The cloud never ingests its own rows; a stock row from anyone else counts nothing.
+    stock = pub.stock_row("PHONE1-000009", "PHONE1", 9, T, "ITM-X-0001", {"LOC-A1": Decimal(2)}, "pcs")
+    got = m.classify_log_row(stock)
+    assert isinstance(got, Hold) and got.kind is HoldKind.UNSUPPORTED
 
 
 def test_a_row_may_carry_its_own_count():
@@ -300,3 +302,51 @@ def test_the_stock_note_round_trips_and_leaves_out_empty_shelves():
     assert pub.parse_on_hand("") == {}
     with pytest.raises(ValueError):
         pub.parse_on_hand("LOC-A1")
+
+
+# -- row shapes of ledger/docs/ROW_SHAPES.md ---------------------------------------------------------
+
+@pytest.mark.parametrize("cmd,value,loc", [
+    ("retire", "ITM-PHONE1-0001", ""),
+    ("restore", "ITM-PHONE1-0001", ""),
+    ("relabel", "3074257BF7194E4000001A85", ""),
+    ("cycle-count", "CMD-CYCLE-COUNT", "LOC-A1"),
+    ("done", "CMD-DONE", "LOC-A1"),
+    ("antenna_map", "1=LOC-ZONE-A; 2=LOC-ZONE-B", ""),
+    ("checkout", "CMD-CHECKOUT", ""),
+])
+def test_audit_only_command_rows_move_nothing(cmd, value, loc):
+    got = m.classify_log_row(row(event_type="command", value=value, location_context=loc, command_context=cmd,
+                                 notes="item_id=ITM-PHONE1-0001; reason"))
+    assert isinstance(got, Skip)
+
+
+def test_a_cycle_count_missing_verdict_is_held_for_a_person():
+    got = m.classify_log_row(row(event_type="command", value="ITM-PHONE1-0001", location_context="LOC-A1",
+                                 command_context="missing", notes="not scanned in the cycle count started x"))
+    assert isinstance(got, m.Intent) and (got.verb, got.value, got.location) == (Verb.MISSING, "ITM-PHONE1-0001",
+                                                                                 "LOC-A1")
+    held = m.plan_move(got.verb, got.quantity, {}, 1, None, got.user)
+    assert isinstance(held, Hold) and held.kind is HoldKind.MISSING
+
+
+def test_an_unknown_command_row_is_held_not_skipped():
+    for cmd in ("stock", "teleport"):
+        got = m.classify_log_row(row(event_type="command", value="ITM-X-0001", command_context=cmd))
+        assert isinstance(got, Hold) and got.kind is HoldKind.UNSUPPORTED, cmd
+
+
+def test_rfid_observations_of_every_kind_move_nothing():
+    for notes, loc in (("appeared", "LOC-ZONE-A"), ("moved", "LOC-ZONE-B"), ("lost", ""), ("batch:zebra", "LOC-A1")):
+        got = m.classify_log_row(row(event_type="observation", value="3074257BF7194E4000001A85",
+                                     location_context=loc, reader_id="impinj-r700", antenna_id="1",
+                                     window_start_utc="2026-12-06T09:59:58Z", window_end_utc="2026-12-06T10:00:00Z",
+                                     confidence="0.87", notes=notes))
+        assert isinstance(got, Skip), notes
+
+
+def test_a_handheld_scan_is_an_ordinary_scan_whatever_its_reader_columns():
+    got = m.classify_log_row(row(event_type="epc", value="3074257BF7194E4000001A85", location_context="LOC-A1",
+                                 command_context="place", reader_id="zebra-mc3300r", antenna_id="1",
+                                 avg_rssi_dbm="-54.2", read_count="3", notes="tid=E2801170"))
+    assert isinstance(got, m.Intent) and (got.verb, got.location) == (Verb.PLACE, "LOC-A1")

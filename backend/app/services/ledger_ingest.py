@@ -97,8 +97,11 @@ MAX_ERRORS_REPORTED = 20
 PG_DEVICE_ID_MAX = 32
 PG_EVENT_ID_MAX = 64
 # Hold kinds a later run may settle by itself: the item or the shelf appears.
-AUTO_RETRY_KINDS = (HoldKind.UNKNOWN_ITEM.value, HoldKind.UNKNOWN_LOCATION.value)
+AUTO_RETRY_KINDS = (HoldKind.UNKNOWN_ITEM.value, HoldKind.UNKNOWN_LOCATION.value, HoldKind.FUTURE_DATED.value)
 WAITING_FOR_TARGET = "waiting for the row it corrects to arrive"
+# Rows dated further ahead than this are set aside by status on every device
+# (ledger/docs/ROW_SHAPES.md, "Not in the ledger"); the ingester holds them.
+FUTURE_ROW_SLACK = timedelta(minutes=5)
 
 KEY_MODE = "ingest_mode"
 KEY_CURSOR = "ingest_cursor"
@@ -555,11 +558,22 @@ class _Ingester:
 
     # -- one row --
 
+    def from_the_future(self, intent: Intent) -> Hold | None:
+        """A row dated after now (a clock running ahead): held, as status sets it aside on every device."""
+        if intent.at > datetime.now(timezone.utc) + FUTURE_ROW_SLACK:
+            return Hold(HoldKind.FUTURE_DATED,
+                        f"dated {pub.utc(intent.at)}, after now: a clock running ahead; retried as time passes")
+        return None
+
     async def handle(self, ref: RowRef, row: Mapping[str, str]) -> None:
         if ref.kind == "items":
             intent = classify_item_row(row, ref.device_id)
             if isinstance(intent, Hold):
                 await self.hold(ref, None, intent)
+                return
+            future = self.from_the_future(intent)
+            if future is not None:
+                await self.hold(ref, intent, future)
                 return
             await self.item_row(ref, intent)
             return
@@ -569,6 +583,10 @@ class _Ingester:
             return
         if isinstance(parsed, Hold):
             await self.hold(ref, None, parsed)
+            return
+        future = self.from_the_future(parsed)
+        if future is not None:
+            await self.hold(ref, parsed, future)
             return
         if parsed.verb is Verb.VOID:
             await self.void(ref, parsed)

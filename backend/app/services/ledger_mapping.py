@@ -61,6 +61,7 @@ class HoldKind(StrEnum):
     ID_COLLISION = "id_collision"
     POSSIBLE_DUPLICATE = "possible_duplicate"
     FOREIGN_ITEM = "foreign_item"
+    FUTURE_DATED = "future_dated"
     MALFORMED = "malformed"
     UNSUPPORTED = "unsupported"
     REVERSAL_BLOCKED = "reversal_blocked"
@@ -75,7 +76,25 @@ class Kind(StrEnum):
 
 
 # Contract event types (ledger/core/schema.ts) that carry no item claim.
-CONTROL_TYPES = frozenset({"location", "command"})
+CONTROL_TYPES = frozenset({"location"})
+# Command rows (ledger/docs/ROW_SHAPES.md) that move nothing: station commands
+# that arm a device, the audit rows written beside an item row (the item row
+# itself carries the retire, restore or relabel), and RFID settings. Anything
+# else on a command row is held, not guessed at. A cloud stock row is the
+# cloud's own and never reaches the ingester.
+AUDIT_ONLY_COMMANDS = {
+    "": "a station command scan: it arms a device and carries no item",
+    "checkout": "a station command scan: it arms a device and carries no item",
+    "return": "a station command scan: it arms a device and carries no item",
+    "cycle-count": "starts a cycle count: it arms a device and moves nothing",
+    "done": "ends a cycle count: its missing verdicts are rows of their own",
+    "retire": "the reason beside a retire item row, which is what the cloud applies",
+    "restore": "the reason beside a restore item row, which is what the cloud applies",
+    "relabel": "the link beside a relabel item row, which is what the cloud applies",
+    "antenna_map": "RFID reader settings: they move nothing",
+}
+# A cycle count's missing verdict: a command row naming the item and the place.
+MISSING_VERDICT = "missing"
 IDENTIFIER_TYPES_WITH_NO_STOCK_MEANING = frozenset({"observation"})
 DEFAULT_QUANTITY = Decimal(1)
 # The most units one ledger row may move; a larger qty= is held, not applied.
@@ -184,6 +203,12 @@ def classify_log_row(row: Mapping[str, str]) -> Intent | Hold | Skip:
     et = (row.get("event_type") or "").strip().lower()
     if et in CONTROL_TYPES:
         return Skip(f"{et} row: arms a device, carries no item")
+    if et == "command":
+        cmd = (row.get("command_context") or "").strip().lower()
+        if cmd in AUDIT_ONLY_COMMANDS:
+            return Skip(AUDIT_ONLY_COMMANDS[cmd])
+        if cmd != MISSING_VERDICT:
+            return Hold(HoldKind.UNSUPPORTED, f"command row {cmd!r} has no cloud meaning")
     if et in IDENTIFIER_TYPES_WITH_NO_STOCK_MEANING:
         return Skip("RFID observation: it informs status on the devices and never moves cloud stock")
     at = parse_utc(row.get("datetime_utc", ""))
