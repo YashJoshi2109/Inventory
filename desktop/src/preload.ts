@@ -29,6 +29,17 @@ const api: DesktopApi = {
   cloudConnect: (username, password, label) => ipcRenderer.invoke(CH.cloudConnect, username, password, label),
   cloudDisconnect: () => ipcRenderer.invoke(CH.cloudDisconnect),
   cloudSync: () => ipcRenderer.invoke(CH.cloudSync),
+  rfidStatus: () => ipcRenderer.invoke(CH.rfidStatus),
+  rfidTake: () => ipcRenderer.invoke(CH.rfidTake),
+  rfidAck: (throughId) => ipcRenderer.invoke(CH.rfidAck, throughId),
+  rfidArchive: (rows) => ipcRenderer.invoke(CH.rfidArchive, rows),
+  rfidSettings: () => ipcRenderer.invoke(CH.rfidSettings),
+  rfidSaveSettings: (settings, pin) => ipcRenderer.invoke(CH.rfidSaveSettings, settings, pin),
+  rfidConfigure: (change, pin) => ipcRenderer.invoke(CH.rfidConfigure, change, pin),
+  rfidPushKey: (pin) => ipcRenderer.invoke(CH.rfidPushKey, pin),
+  adminSession: (pin) => ipcRenderer.invoke(CH.adminSession, pin),
+  adminSessionClose: () => ipcRenderer.invoke(CH.adminSessionClose),
+  adminSessionTouch: (token) => ipcRenderer.invoke(CH.adminSessionTouch, token),
 };
 
 contextBridge.exposeInMainWorld("ledgerDesktop", Object.freeze(api));

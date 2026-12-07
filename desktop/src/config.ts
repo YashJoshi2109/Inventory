@@ -114,6 +114,17 @@ export class ConfigFile {
     this.save();
   }
 
+  /** Every key of a section, e.g. [antenna_zones]; {} when absent. */
+  entries(section: string): Record<string, string> {
+    return Object.fromEntries([...(this.ini.get(section) ?? [])].map(([k, v]) => [k, v.trim()]));
+  }
+
+  /** Replace a whole section, so a key removed in the UI is removed from the file. */
+  replaceSection(section: string, entries: Record<string, string>): void {
+    this.ini.set(section, new Map(Object.entries(entries)));
+    this.save();
+  }
+
   locations(): Record<string, string> {
     return Object.fromEntries(this.ini.get("locations") ?? []);
   }

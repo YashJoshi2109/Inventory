@@ -1,0 +1,43 @@
+{
+  "description": "Retire is a row, restore is a later revise row: the latest row per item_id wins (manual section 2.1). The oscilloscope is retired then restored and keeps its shelf; the hand truck stays retired and is shown, never removed. The lifecycle command rows are audit only and move nothing.",
+  "rows": [
+    {
+      "item_id": "ITM-INV01-0001",
+      "description": "Oscilloscope (repaired)",
+      "category": "Test and measurement",
+      "gtin": "",
+      "serial_number": "T-0010",
+      "epc": "",
+      "status": "on-shelf-LOC-BACK-A1",
+      "status_label": "on Back shelves A-1",
+      "location": "LOC-BACK-A1",
+      "source": "barcode",
+      "confidence": "medium",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "INV01-000001",
+      "last_seen_utc": "2026-12-01T10:00:00Z",
+      "last_user": "yash"
+    },
+    {
+      "item_id": "ITM-INV01-0002",
+      "description": "Hand truck",
+      "category": "Furniture",
+      "gtin": "",
+      "serial_number": "T-0011",
+      "epc": "",
+      "status": "unknown",
+      "status_label": "RETIRED",
+      "location": "",
+      "source": "barcode",
+      "confidence": "medium",
+      "conflict": false,
+      "rfid_confidence": null,
+      "last_event_id": "INV01-000002",
+      "last_seen_utc": "2026-12-01T10:00:05Z",
+      "last_user": "yash"
+    }
+  ],
+  "conflicts": [],
+  "unknownScanCount": 0
+}

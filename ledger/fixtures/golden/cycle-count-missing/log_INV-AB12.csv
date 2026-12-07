@@ -1,0 +1,9 @@
+event_id,device_id,seq,user,datetime_utc,event_type,value,location_context,command_context,reader_id,antenna_id,avg_rssi_dbm,read_count,window_start_utc,window_end_utc,confidence,notes
+INV-AB12-000001,INV-AB12,1,maria,2026-12-01T10:00:00Z,gtin,T-0001,LOC-BACK-A1,place,,,,,,,,
+INV-AB12-000002,INV-AB12,2,maria,2026-12-01T10:00:05Z,gtin,T-0002,LOC-BACK-A1,place,,,,,,,,
+INV-AB12-000003,INV-AB12,3,maria,2026-12-01T10:00:10Z,gtin,T-0003,LOC-BACK-B2,place,,,,,,,,
+INV-AB12-000004,INV-AB12,4,yash,2026-12-02T15:00:00Z,location,LOC-BACK-A1,,,,,,,,,,
+INV-AB12-000005,INV-AB12,5,yash,2026-12-02T15:00:03Z,command,CMD-CYCLE-COUNT,LOC-BACK-A1,cycle-count,,,,,,,,
+INV-AB12-000006,INV-AB12,6,yash,2026-12-02T15:00:09Z,gtin,T-0001,LOC-BACK-A1,count,,,,,,,,
+INV-AB12-000007,INV-AB12,7,yash,2026-12-02T15:00:20Z,command,ITM-AB12-0002,LOC-BACK-A1,missing,,,,,,,,not scanned in the cycle count started 2026-12-02T15:00:03Z
+INV-AB12-000008,INV-AB12,8,yash,2026-12-02T15:00:20Z,command,CMD-DONE,LOC-BACK-A1,done,,,,,,,,1 counted; 1 missing

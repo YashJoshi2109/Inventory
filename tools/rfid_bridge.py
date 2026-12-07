@@ -8,6 +8,9 @@ then broadcasts each EPC to the RFID Scan page via local WebSocket.
 Usage:
     pip install pyserial websockets
     python3 rfid_bridge.py              # auto-detect port, WS on :8765
+    # Also (or only) feed the desktop Inventory Ledger's local push endpoint:
+    LEDGER_SCANNER_KEY=<key from Status > Movement> \
+      python3 rfid_bridge.py --ledger-url http://127.0.0.1:5002
     python3 rfid_bridge.py --port /dev/tty.RP902-SerialPort
     python3 rfid_bridge.py --port COM3   # Windows USB SPP
     python3 rfid_bridge.py --baud 115200 --ws-port 8765
@@ -32,10 +35,14 @@ EPC format expected from RP902 in SPP mode:
 
 import argparse
 import asyncio
+import json
 import logging
+import os
 import re
 import sys
 import time
+import urllib.error
+import urllib.request
 from typing import Optional
 
 logging.basicConfig(
@@ -150,9 +157,52 @@ async def broadcast(epc: str):
     _ws_clients.difference_update(dead)
 
 
+# ── Desktop ledger push endpoint (optional) ──────────────────────────────────
+#
+# The desktop Inventory Ledger listens on 127.0.0.1 only, once an admin turns
+# its handheld endpoint on (Status > Movement > RFID settings), and wants its
+# per-install key in X-Scanner-Key. Each trigger pull is posted to /api/scan,
+# which runs it through the scan grammar (an armed shelf places it) and keeps
+# the reader id on the row. A heartbeat keeps the page from showing READER
+# OFFLINE while the bridge is up but nothing is being scanned.
+
+LEDGER_TIMEOUT_S = 3
+HEARTBEAT_S = 5
+
+
+class Ledger:
+    def __init__(self, base_url: str, key: str, reader_id: str):
+        self.base = base_url.rstrip("/")
+        self.key = key
+        self.reader_id = reader_id
+
+    def _post(self, path: str, body: dict) -> None:
+        req = urllib.request.Request(
+            self.base + path, data=json.dumps(body).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/json", "X-Scanner-Key": self.key})
+        try:
+            with urllib.request.urlopen(req, timeout=LEDGER_TIMEOUT_S) as res:
+                res.read()
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", errors="replace")[:200]
+            log.error(f"ledger refused {path}: {e.code} {detail}")
+        except (urllib.error.URLError, OSError) as e:
+            log.error(f"ledger not reachable at {self.base}: {e}")
+
+    async def scan(self, epc: str) -> None:
+        await asyncio.get_running_loop().run_in_executor(
+            None, self._post, "/api/scan", {"epc": epc, "reader_id": self.reader_id})
+
+    async def heartbeat_forever(self) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            await loop.run_in_executor(None, self._post, "/api/heartbeat", {"reader_id": self.reader_id})
+            await asyncio.sleep(HEARTBEAT_S)
+
+
 # ── Serial reader ─────────────────────────────────────────────────────────────
 
-async def read_serial(port: str, baud: int):
+async def read_serial(port: str, baud: int, ledger: Optional[Ledger] = None):
     """Async serial reader — blocks in executor to avoid blocking the event loop."""
     try:
         import serial  # type: ignore
@@ -198,16 +248,20 @@ async def read_serial(port: str, baud: int):
 
         log.info(f"EPC: {epc}")
         await broadcast(epc)
+        if ledger:
+            await ledger.scan(epc)
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
-async def main(port: Optional[str], baud: int, ws_port: int):
+async def main(port: Optional[str], baud: int, ws_port: int, ledger: Optional[Ledger] = None):
     try:
         import websockets  # type: ignore
     except ImportError:
-        log.error("websockets not installed. Run: pip install websockets")
-        sys.exit(1)
+        if not ledger:
+            log.error("websockets not installed. Run: pip install websockets")
+            sys.exit(1)
+        websockets = None
 
     # Find port if not specified
     if not port:
@@ -225,11 +279,18 @@ async def main(port: Optional[str], baud: int, ws_port: int):
                 log.info(f"Available ports: {ports}")
             sys.exit(1)
 
+    if ledger:
+        log.info(f"Posting scans to the desktop ledger at {ledger.base} as {ledger.reader_id}")
+        asyncio.get_running_loop().create_task(ledger.heartbeat_forever())
+    if websockets is None:
+        await read_serial(port, baud, ledger)
+        return
+
     log.info(f"Starting WebSocket server on ws://localhost:{ws_port}")
     log.info(f"Open http://localhost:5173/rfid-scan — it connects automatically")
 
     async with websockets.serve(ws_handler, "localhost", ws_port):
-        await read_serial(port, baud)
+        await read_serial(port, baud, ledger)
 
 
 if __name__ == "__main__":
@@ -237,9 +298,21 @@ if __name__ == "__main__":
     parser.add_argument("--port", help="Serial port (e.g. /dev/tty.RP902-... or COM3)")
     parser.add_argument("--baud", type=int, default=115200, help="Baud rate (default 115200)")
     parser.add_argument("--ws-port", type=int, default=8765, help="WebSocket port (default 8765)")
+    parser.add_argument("--ledger-url", help="Desktop Inventory Ledger push endpoint, e.g. http://127.0.0.1:5002")
+    parser.add_argument("--reader-id", default="unitech-rp902", help="reader_id written on each scan row")
     args = parser.parse_args()
 
+    ledger = None
+    if args.ledger_url:
+        # The key comes from the environment, never the command line, where
+        # other users of the machine could read it in the process list.
+        key = os.environ.get("LEDGER_SCANNER_KEY", "")
+        if not key:
+            log.error("Set LEDGER_SCANNER_KEY to the key shown under Status > Movement > RFID settings")
+            sys.exit(1)
+        ledger = Ledger(args.ledger_url, key, args.reader_id)
+
     try:
-        asyncio.run(main(args.port, args.baud, args.ws_port))
+        asyncio.run(main(args.port, args.baud, args.ws_port, ledger))
     except KeyboardInterrupt:
         log.info("Bridge stopped.")

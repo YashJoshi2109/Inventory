@@ -105,7 +105,7 @@ test("two laptops converge, the conflict is queued, resolved with the PIN, corre
   await a.getByLabel("description").fill("NMC 21700 Cell");
   await a.getByLabel("gtin").fill(GTIN);
   await a.getByRole("button", { name: "Register item", exact: true }).click();
-  await expect(a.getByText("ITM-0001")).toBeVisible();
+  await expect(a.getByRole("button", { name: /^ITM-.+-0001$/ })).toBeVisible();
   await syncNow(a);
   await syncNow(b);
   await expect(b.getByTestId("last-synced")).toContainText("Last synced");
@@ -135,7 +135,7 @@ test("two laptops converge, the conflict is queued, resolved with the PIN, corre
   expect(await statusTable(a)).toEqual(await statusTable(b));
   for (const p of [a, b]) {
     await tab(p, "sync");
-    await expect(p.getByTestId("conflict-queue")).toContainText("ITM-0001");
+    await expect(p.getByTestId("conflict-queue")).toContainText(/ITM-.+-0001/);
   }
 
   // Acceptance 11: a wrong PIN is refused; the right one resolves it.

@@ -354,6 +354,6 @@ describe("ours alone", () => {
   it("is pure — repeated calls on identical input return identical output", () => {
     const events = [ev("INV01", 1, "10:00:00", { location_context: "LOC-A", command_context: "place" })];
     expect(run(events)).toEqual(run(events));
-    expect(run(events).stats.algorithmVersion).toBe(2);
+    expect(run(events).stats.algorithmVersion).toBe(3);
   });
 });

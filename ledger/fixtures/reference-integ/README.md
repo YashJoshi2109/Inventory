@@ -12,6 +12,16 @@ that commit). Copied verbatim:
 **This is not our code. Do not edit it.** A bug found here is recorded, not
 fixed, exactly as for `../reference-baseline/`.
 
+- `reader_ledger/reader_pipeline.py` - the reader program's two-tier pipeline
+  (`WindowEngine`: 3 s windows, the Confidence Score, hysteresis, lost). Added
+  2026-12-06 from the integration working tree of the same repository, where
+  `tests/test_reader_pipeline.py` passes against it; SHA-256
+  `ef874345bffbf94c498a5c3f7e1f271bec5d6ce10f501cd771c50377780c9a4c`. It
+  imports `ledger.py` above for `confidence_score` and `looks_like_epc`.
+  `scripts/xval_rfid.py` runs every script in `fixtures/rfid/scenarios.json`
+  through it, and `npm run crossvalidate` compares the observations with
+  `core/rfid.ts` field by field.
+
 ## Why it is here
 
 `reference-baseline/` is Jones's July program, which has no `amend`, no

@@ -39,6 +39,13 @@ export interface NewEvent {
   event_type: string;
   value: string;
   user?: string;
+  /**
+   * When the event happened, if not now. An RFID observation happened at the
+   * end of its window and an import at the file's own time; stamping them
+   * with the moment they were written would let an old read outrank a newer
+   * scan in the deterministic order (manual section 2.2).
+   */
+  datetime_utc?: string;
   location_context?: string;
   command_context?: string;
   reader_id?: string;
@@ -49,6 +56,16 @@ export interface NewEvent {
   window_end_utc?: string;
   confidence?: string;
   notes?: string;
+}
+
+/**
+ * An input from a channel that delivers at least once (the desktop reader's
+ * outbox). Recording its id in the transaction that writes its rows makes the
+ * delivery exactly-once: an id at or below the recorded one is skipped.
+ */
+export interface Delivery {
+  channel: string;
+  id: number;
 }
 
 export interface ImportOutcome {
@@ -65,7 +82,22 @@ export interface LedgerStore {
   getItems(): Promise<ItemRow[]>;
   getEvents(): Promise<EventRow[]>;
   appendItem(input: NewItem): Promise<ItemRow>;
-  appendEvent(input: NewEvent): Promise<EventRow>;
+  /**
+   * An item row and the events that explain it (a retire and its reason),
+   * in one transaction: both or neither.
+   */
+  appendItemWithEvents(item: NewItem, events: readonly NewEvent[]): Promise<{ item: ItemRow; events: EventRow[] }>;
+  /** One event. With `delivery`, the delivery is recorded in the same transaction. */
+  appendEvent(input: NewEvent, delivery?: Delivery): Promise<EventRow>;
+  /**
+   * Several events in one transaction, with consecutive seq numbers in input
+   * order. A batch import or a reader's observations land all or nothing.
+   */
+  appendEvents(inputs: readonly NewEvent[], delivery?: Delivery): Promise<EventRow[]>;
+  /** Record a delivery that wrote no row (a handheld CMD-DONE that only showed a summary). */
+  markDelivered(delivery: Delivery): Promise<void>;
+  /** The highest delivery id recorded on this channel, or 0. */
+  delivered(channel: string): Promise<number>;
   /**
    * Merge rows in from another source (CSV on disk, or later a cloud pull).
    * Exact duplicates are skipped. An event_id carrying a different payload is

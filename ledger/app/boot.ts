@@ -14,9 +14,15 @@ import { DEFAULT_CONFIG, type LedgerConfig } from "../service/types.ts";
 import {
   HostMirror, HostPinVerifier, HostSync, NullMirror, probeHost, type HostMeta,
 } from "../bridge/client.ts";
-import { DesktopCloud, DesktopMirror, DesktopPinVerifier, DesktopSync, desktopApi } from "../bridge/desktop.ts";
+import {
+  DesktopAdminSessions, DesktopCloud, DesktopMirror, DesktopPinVerifier, DesktopRawArchive, DesktopReader, DesktopRfidSettings, DesktopSync,
+  desktopApi,
+} from "../bridge/desktop.ts";
+import { DexieRawArchive, LocalRfidSettings } from "../store/rfid.ts";
+import { DexiePhotoStore } from "../store/photos.ts";
 import { installNetGuard } from "../bridge/netGuard.ts";
 import { CloudSync } from "../service/cloudSync.ts";
+import { NoAdminOnThisDevice } from "../service/pin.ts";
 import type { BootstrapReport } from "../service/types.ts";
 import { registerOfflineShell, requestPersistence, type Persistence } from "./pwa.ts";
 
@@ -84,7 +90,15 @@ export async function bootApp(): Promise<BootedApp> {
       pin: new DesktopPinVerifier(desktop),
       sync: new DesktopSync(desktop),
       cloud: new DesktopCloud(desktop, await desktop.cloudStatus()),
-    } : hostMeta ? { pin: new HostPinVerifier(), sync: new HostSync() } : {}),
+      reader: new DesktopReader(desktop),
+      adminSessions: new DesktopAdminSessions(desktop),
+      rawArchive: new DesktopRawArchive(desktop),
+      rfidSettings: new DesktopRfidSettings(desktop),
+    } : {
+      ...(hostMeta ? { pin: new HostPinVerifier(), sync: new HostSync() } : {}),
+      rawArchive: new DexieRawArchive(deviceId),
+      rfidSettings: new LocalRfidSettings(),
+    }),
   });
 
   const report = await service.bootstrap();
@@ -104,7 +118,11 @@ async function bootPhone(): Promise<BootedApp> {
   const deviceId = fallbackDeviceId();
   const store = new DexieLedgerStore({ deviceId });
   const cloud = new CloudSync({ baseUrl: __LEDGER_CLOUD_API__, deviceId });
-  const service = new LedgerService({ store, config: DEFAULT_CONFIG, cloud });
+  const service = new LedgerService({
+    store, config: DEFAULT_CONFIG, cloud, pin: new NoAdminOnThisDevice(),
+    rawArchive: new DexieRawArchive(deviceId), rfidSettings: new LocalRfidSettings(),
+    photos: new DexiePhotoStore(deviceId),
+  });
   const report = await service.bootstrap();
   return { service, hostMeta: null, report, degraded: true, pwa: true, persistence };
 }

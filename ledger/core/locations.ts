@@ -64,6 +64,12 @@ export type CommandVerb = "checkout" | "return" | "cycle-count" | "done";
 export const COMMAND_IDLE_SECONDS = 300;
 
 /**
+ * A cycle count with no scan for this long ends unwritten: the reference's
+ * COUNT_IDLE_SECONDS (inventory_ledger/app.py), half an hour.
+ */
+export const COUNT_IDLE_SECONDS = 1800;
+
+/**
  * A scanned value as a location code. The cloud app prints its shelf labels
  * as `LOC:A1` (a colon); the ledger's grammar, and every printed lab label, is
  * `LOC-A1` (manual section 2.2). Both mean the same code, so the colon form is

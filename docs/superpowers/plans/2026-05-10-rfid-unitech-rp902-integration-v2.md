@@ -152,7 +152,7 @@ Expected: `Application startup complete.` No import errors.
 ```bash
 TOKEN=$(curl -s -X POST http://localhost:8000/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"admin123"}' \
+  -d "{\"username\":\"$SMOKE_LOGIN_USERNAME\",\"password\":\"$SMOKE_LOGIN_PASSWORD\"}" \
   | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
 
 curl -s -X POST http://localhost:8000/api/v1/items \

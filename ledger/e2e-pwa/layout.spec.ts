@@ -58,7 +58,7 @@ for (const size of SIZES) {
     await page.getByLabel("description").fill("Bench supply");
     await page.getByLabel("gtin").fill("00012345678905");
     await page.getByRole("button", { name: "Register item", exact: true }).click();
-    await expect(page.getByText("ITM-0001")).toBeVisible();
+    await expect(page.getByRole("button", { name: /^ITM-.+-0001$/ })).toBeVisible();
     await scan(page, "LOC-BACK-C3");
     await scan(page, "00012345678905");
 

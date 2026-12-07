@@ -157,5 +157,34 @@ export function runLedgerStoreConformance(name: string, ctx: ConformanceContext)
       expect(await store.getItems()).toEqual([]);
       expect(await store.getEvents()).toEqual([]);
     });
+
+    it("keeps an event's own time when it has one, and stamps now otherwise", async () => {
+      const [old, fresh] = await store.appendEvents([
+        { event_type: "observation", value: "E1", datetime_utc: "2026-07-01T09:00:03Z" },
+        { event_type: "gtin", value: "G1" },
+      ]);
+      expect(old.datetime_utc).toBe("2026-07-01T09:00:03Z");
+      expect(fresh.datetime_utc).toBe("2026-07-05T14:00:00Z");
+    });
+
+    it("records a delivery with its rows, and never lowers it", async () => {
+      expect(await store.delivered("outbox")).toBe(0);
+      await store.appendEvents([{ event_type: "observation", value: "E1" }], { channel: "outbox", id: 7 });
+      await store.appendEvent({ event_type: "gtin", value: "G1" }, { channel: "outbox", id: 9 });
+      await store.markDelivered({ channel: "outbox", id: 4 });
+      expect(await store.delivered("outbox")).toBe(9);
+      expect(await store.delivered("other")).toBe(0);
+    });
+
+    it("writes an item row and its explaining events together", async () => {
+      const { item, events } = await store.appendItemWithEvents(
+        { item_id: "ITM-X-0001", action: "retire", description: "Scope", user: "admin" },
+        [{ event_type: "command", value: "ITM-X-0001", command_context: "retire", notes: "item_id=ITM-X-0001; broken" }],
+      );
+      expect(item.action).toBe("retire");
+      expect(events).toHaveLength(1);
+      expect(await store.getItems()).toHaveLength(1);
+      expect(await store.getEvents()).toHaveLength(1);
+    });
   });
 }

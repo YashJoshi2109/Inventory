@@ -17,17 +17,32 @@ import { mergeEventRows } from "../core/merge.ts";
 import { buildRegistry } from "../core/registry.ts";
 import { normalizeGtin, parseGs1 } from "../core/gs1.ts";
 import { decodeSgtin96, looksLikeEpc } from "../core/epc.ts";
-import type { EventRow, ItemAction, ItemRow } from "../core/schema.ts";
-import type { LedgerStore, StoreMeta } from "../store/types.ts";
+import type { EventRow, ItemRow } from "../core/schema.ts";
+import {
+  checkItemDraft, describeEpc, draftOf, itemCommandFields, itemFields, knownCategories, liveHoldersOf, nextItemId, planRelabel,
+  type FieldError, type ItemDraft, type ItemFields, type RelabelPlan,
+} from "../core/items.ts";
+import { correctionMarks, itemHistory, type CorrectionMark, type ItemHistory } from "../core/history.ts";
+import { handheldColumns, type EventFields, type HandheldFields } from "../core/rfidImport.ts";
+import { missingFields, summarizeCount, type CountSummary } from "../core/cycleCount.ts";
+import type { Delivery, LedgerStore, NewEvent, StoreMeta } from "../store/types.ts";
 import {
   DEFAULT_CONFIG, type BootstrapReport, type Classification, type LedgerConfig,
   type LedgerMirror, type PublishResult, type ScanOutcome, type StatusView,
   type SyncChannel, type SyncReport, type SyncStatus,
   type CloudChannel, type CloudSyncReport, type CloudSyncStatus,
+  type MovementSummary, type RawArchive, type ReaderChannel, type ReaderConfigChange, type ReaderStatus,
+  type RfidSettings, type RfidSettingsStore, type PhotoStore, type AdminSessionIssuer, type OpenCount,
 } from "./types.ts";
-import { LocalPinVerifier, type PinVerifier } from "./pin.ts";
+import { DEFAULT_RFID_TUNING, validateAntennaMap, validateTuning } from "../core/rfid.ts";
+import { BatchRefusedError, parseBatch, planBatch, type BatchPlan, type BatchProblem } from "../core/rfidImport.ts";
+import { movementSummary } from "../core/history.ts";
+import { MemoryRawArchive, MemoryRfidSettings } from "../store/rfid.ts";
+import { ADMIN_SESSION_MS, LocalPinVerifier, NoAdminOnThisDevice, type PinVerifier } from "./pin.ts";
+
+export { ADMIN_SESSION_MS } from "./pin.ts";
 import {
-  COMMAND_IDLE_SECONDS, canonicalLocationCode, commandFor, mergeLocationCatalog,
+  COMMAND_IDLE_SECONDS, COUNT_IDLE_SECONDS, canonicalLocationCode, commandFor, mergeLocationCatalog,
   type CommandVerb, type LocationCatalog,
 } from "../core/locations.ts";
 import { parseCatalog } from "../core/catalog.ts";
@@ -81,16 +96,72 @@ export interface LedgerServiceOptions {
   sync?: SyncChannel;
   /** The cloud relay, on a device that syncs through it (the phone PWA). */
   cloud?: CloudChannel;
+  /** Live reader input: the desktop main process. Absent on a phone or in a browser. */
+  reader?: ReaderChannel;
+  /** Where raw RFID reads are archived. Defaults to memory, which only tests should rely on. */
+  rawArchive?: RawArchive;
+  /** Antenna map and tuning. Defaults to memory holding the reference defaults. */
+  rfidSettings?: RfidSettingsStore;
+  /** Item photos, where the build keeps them (the phone). */
+  photos?: PhotoStore;
+  /** Admin sessions in the process that holds the PIN (the desktop), for calls it re-checks. */
+  adminSessions?: AdminSessionIssuer;
 }
 
-/** How long an unlocked admin session lasts without use. */
-export const ADMIN_SESSION_MS = 5 * 60 * 1000;
+/** The delivery channel the desktop reader's outbox ids are recorded under. */
+export const READER_OUTBOX_CHANNEL = "reader-outbox";
+/** The station a handheld scan uses when its bridge sends no reader id. */
+const HANDHELD_DEFAULT_SOURCE = "handheld";
+
+/** How many recent moves the Movement view lists. */
+export const MOVEMENT_RECENT_LIMIT = 50;
+
+export interface RfidImportOptions {
+  /** Where the operator stood; required for a Zebra summary. */
+  zone?: string;
+  /** The handheld's id; defaults to the format's. */
+  readerId?: string;
+}
+
+export interface RfidImportPreview {
+  format: BatchPlan["format"] | "unknown";
+  problems: BatchProblem[];
+  plan: BatchPlan | null;
+  /** Why nothing would be imported, or null. */
+  error: string | null;
+}
+
+export interface RfidImportResult extends RfidImportPreview {
+  written: number;
+}
+
 
 /** Thrown when an admin-gated action is refused; `reason` says why. */
 export class AdminRefusedError extends Error {
   constructor(message: string, readonly reason: string, readonly retryAfterS?: number) {
     super(message);
     this.name = "AdminRefusedError";
+  }
+}
+
+/**
+ * A scan refused for what it is (an empty code, a handheld field that is not
+ * a measurement), never for the state of the store. Only these are dropped
+ * from the reader outbox; any other failure leaves the input to be offered
+ * again.
+ */
+export class ScanRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ScanRefusedError";
+  }
+}
+
+/** An item draft the master will not take; one message per field, for the form. */
+export class ItemDraftError extends Error {
+  constructor(readonly errors: FieldError[]) {
+    super(errors.map((e) => `${e.field.replace("_", " ")}: ${e.message}`).join("; "));
+    this.name = "ItemDraftError";
   }
 }
 
@@ -110,6 +181,23 @@ interface Mode {
   command: CommandVerb;
   location: string;
   expiresAtMs: number | null;
+  /** Set while a cycle count is open. */
+  count?: CountSession;
+}
+
+/** What a scanning station has armed and which command stands there. */
+interface Station {
+  armed: Armed | null;
+  mode: Mode | null;
+}
+
+/** What an open cycle count has seen. Session state: a reload ends the count unwritten. */
+interface CountSession {
+  startedUtc: string;
+  /** Items status put at the place when the count began. */
+  placedBefore: Set<string>;
+  seen: Set<string>;
+  unknown: string[];
 }
 
 export class LedgerService {
@@ -120,11 +208,20 @@ export class LedgerService {
   private readonly pinVerifier: PinVerifier;
   private readonly syncChannel: SyncChannel | null;
   private readonly cloudChannel: CloudChannel | null;
+  private readonly reader: ReaderChannel | null;
+  private readonly rawArchive: RawArchive;
+  private readonly rfidSettingsStore: RfidSettingsStore;
+  private readonly photos: PhotoStore | null;
+  private readonly adminSessions: AdminSessionIssuer | null;
+  /** The main process's token for the unlocked session, or "". */
+  private adminToken = "";
 
   /** Ephemeral session state. Deliberately not persisted. */
   private user = "";
-  private armed: Armed | null = null;
-  private mode: Mode | null = null;
+  /** The keyboard (wedge, camera, typed) station: what is armed and which command stands. */
+  private readonly keyboard: Station = { armed: null, mode: null };
+  /** One station per handheld reader id (see stationFor). */
+  private readonly handhelds = new Map<string, Station>();
   /** The admin session ends at this time; 0 when locked. */
   private adminUntilMs = 0;
   /**
@@ -140,6 +237,16 @@ export class LedgerService {
    * Upper-cased value -> upper-cased code.
    */
   private readonly locationAliases = new Map<string, string>();
+  /**
+   * The registry of the last item master seen, rebuilt only when the master
+   * changed. Rows are only ever added, so the count and the first and last
+   * event ids identify a master; building one at 100k rows takes long enough
+   * that doing it on every scan would break the Doherty budget.
+   */
+  private registryCache: { key: string; registry: ReturnType<typeof buildRegistry> } | null = null;
+
+  /** The reader take in progress, so two never run at once. */
+  private taking: Promise<{ observations: number; scans: number; refused: string[] }> | null = null;
   /** addItem calls queue behind this so two never read the same max id. */
   private itemAllocation: Promise<void> = Promise.resolve();
 
@@ -158,6 +265,11 @@ export class LedgerService {
       ?? new LocalPinVerifier(() => this.config.adminPinSha256 ?? "", this.nowMs);
     this.syncChannel = opts.sync ?? null;
     this.cloudChannel = opts.cloud ?? null;
+    this.reader = opts.reader ?? null;
+    this.rawArchive = opts.rawArchive ?? new MemoryRawArchive();
+    this.rfidSettingsStore = opts.rfidSettings ?? new MemoryRfidSettings();
+    this.photos = opts.photos ?? null;
+    this.adminSessions = opts.adminSessions ?? null;
     this.applyLocationCatalog(this.cloudChannel?.status().catalog ?? null);
   }
 
@@ -202,21 +314,22 @@ export class LedgerService {
   /**
    * The command in force, or null. Reading it is what expires it, exactly as
    * getArmed() does: there is no timer, so nothing fires while the lab's
-   * laptop is asleep.
+   * laptop is asleep. Without a station, the keyboard station's.
    */
-  getMode(): { command: CommandVerb; location: string; locationLabel: string; secondsRemaining: number | null } | null {
-    if (!this.mode) return null;
-    if (this.mode.expiresAtMs !== null && this.mode.expiresAtMs <= this.nowMs()) {
-      this.mode = null;
+  getMode(station: Station = this.keyboard): { command: CommandVerb; location: string; locationLabel: string; secondsRemaining: number | null } | null {
+    const mode = station.mode;
+    if (!mode) return null;
+    if (mode.expiresAtMs !== null && mode.expiresAtMs <= this.nowMs()) {
+      station.mode = null;
       return null;
     }
     return {
-      command: this.mode.command,
-      location: this.mode.location,
-      locationLabel: this.mode.location ? this.labelFor(this.mode.location) : "",
-      secondsRemaining: this.mode.expiresAtMs === null
+      command: mode.command,
+      location: mode.location,
+      locationLabel: mode.location ? this.labelFor(mode.location) : "",
+      secondsRemaining: mode.expiresAtMs === null
         ? null
-        : Math.round((this.mode.expiresAtMs - this.nowMs()) / 1000),
+        : Math.round((mode.expiresAtMs - this.nowMs()) / 1000),
     };
   }
 
@@ -225,15 +338,39 @@ export class LedgerService {
     return (this.config.commandIdleSeconds ?? COMMAND_IDLE_SECONDS) * 1000;
   }
 
-  getArmed(): { location: string; label: string; msRemaining: number } | null {
-    if (!this.armed || this.armed.kind !== "location") return null;
-    const msRemaining = this.armed.expiresAtMs - this.nowMs();
+  /**
+   * A count left open this long with no scan ends unwritten, as the
+   * reference's does (COUNT_IDLE_SECONDS): a handheld that never sent
+   * CMD-DONE must not turn every later trigger pull into a count.
+   */
+  private countIdleMs(): number {
+    return COUNT_IDLE_SECONDS * 1000;
+  }
+
+  getArmed(station: Station = this.keyboard): { location: string; label: string; msRemaining: number } | null {
+    const armed = station.armed;
+    if (!armed || armed.kind !== "location") return null;
+    const msRemaining = armed.expiresAtMs - this.nowMs();
     if (msRemaining <= 0) return null;
     return {
-      location: this.armed.value,
-      label: this.labelFor(this.armed.value),
+      location: armed.value,
+      label: this.labelFor(armed.value),
       msRemaining,
     };
+  }
+
+  /**
+   * The station a handheld's scans arm and count in: one per reader id, kept
+   * apart from the keyboard's, so a trigger pull on a handheld across the room
+   * never lands on the shelf someone just armed at the bench.
+   */
+  private stationFor(source: string): Station {
+    let st = this.handhelds.get(source);
+    if (!st) {
+      st = { armed: null, mode: null };
+      this.handhelds.set(source, st);
+    }
+    return st;
   }
 
   /** The printed name for a location code, whatever case either is in. */
@@ -286,32 +423,46 @@ export class LedgerService {
    * A location scan arms placement. Any other scan is logged immediately --
    * even an unrecognised one, because a swallowed scan is an item that quietly
    * stops being tracked.
+   *
+   * `source` names a handheld (its reader id): its scans arm and count in a
+   * station of their own. `delivery` is the reader outbox id this scan came
+   * from, recorded in the same transaction as the row (takeReaderInput).
    */
-  async scan(raw: string, opts: { mode?: "auto" | "checkout" | "return" } = {}): Promise<ScanOutcome> {
+  async scan(raw: string, opts: {
+    mode?: "auto" | "checkout" | "return"; handheld?: HandheldFields; source?: string; delivery?: Delivery;
+  } = {}): Promise<ScanOutcome> {
     if (!this.user) throw new Error("pick your name before scanning");
     const code = (raw ?? "").trim();
-    if (!code) throw new Error("empty scan");
+    if (!code) throw new ScanRefusedError("empty scan");
 
+    const st = opts.source ? this.stationFor(opts.source) : this.keyboard;
     const classification = this.classify(code);
     const mode = opts.mode ?? "auto";
+    // Checked before anything is written: a bad field refuses the whole scan.
+    let handheld: ReturnType<typeof handheldColumns>;
+    try {
+      handheld = handheldColumns(opts.handheld);
+    } catch (e) {
+      throw new ScanRefusedError(e instanceof Error ? e.message : String(e));
+    }
 
     if (classification.kind === "command" && classification.command) {
-      return this.runCommand(classification.command, classification.value);
+      return this.runCommand(st, classification.command, classification.value, opts.delivery);
     }
 
     if (classification.kind === "location" && mode === "auto") {
       // A place scan supersedes a standing command, the same way an explicit
       // command supersedes arming: the last thing scanned is what the person
       // in front of the scanner meant.
-      this.mode = null;
+      st.mode = null;
       const expiresAtMs = this.nowMs() + this.config.armSeconds * 1000;
-      this.armed = { kind: "location", value: classification.value, expiresAtMs };
-      const event = await this.appendAndMirror({
+      st.armed = { kind: "location", value: classification.value, expiresAtMs };
+      await this.appendAndMirror({
         event_type: "location",
         value: classification.value,
         user: this.user,
-      });
-      void event;
+        ...handheld.columns,
+      }, opts.delivery);
       return {
         result: "armed",
         location: classification.value,
@@ -324,35 +475,42 @@ export class LedgerService {
     let command = "";
     if (mode === "checkout" || mode === "return") {
       command = mode;
-      this.armed = null;                 // an explicit command supersedes arming
+      st.armed = null;                   // an explicit command supersedes arming
     } else {
-      const standing = this.getMode();
+      const standing = this.getMode(st);
       if (standing) {
         // A scanned CMD- code governs until CMD-DONE. A count carries the place
         // it started from; check-out and return carry none.
         command = standing.command === "cycle-count" ? "count" : standing.command;
         location = standing.location;
-        if (this.mode && this.mode.expiresAtMs !== null) {
-          this.mode.expiresAtMs = this.nowMs() + this.idleMs();   // idle, not elapsed
+        if (st.mode && st.mode.expiresAtMs !== null) {
+          // Idle, not elapsed.
+          st.mode.expiresAtMs = this.nowMs() + (st.mode.count ? this.countIdleMs() : this.idleMs());
         }
       } else {
-        const armed = this.getArmed();
+        const armed = this.getArmed(st);
         if (armed) { location = armed.location; command = "place"; }
       }
     }
 
-    const notes = classification.kind === "unrecognised" ? UNRECOGNISED_MARKER : "";
+    const notes = [classification.kind === "unrecognised" ? UNRECOGNISED_MARKER : "", handheld.tidNote]
+      .filter(Boolean).join("; ");
     const event = await this.appendAndMirror({
       event_type: eventTypeForScan(classification.kind),
       value: classification.value,
       user: this.user,
       location_context: location,
       command_context: command,
+      ...handheld.columns,
       notes,
-    });
+    }, opts.delivery);
 
-    const registry = buildRegistry(await this.store.getItems());
+    const registry = this.registryFor(await this.store.getItems());
     const item = registry.resolve(classification.value);
+    if (command === "count" && st.mode?.count) {
+      if (item) st.mode.count.seen.add(item.item_id);
+      else st.mode.count.unknown.push(classification.value);
+    }
 
     const needsConfirmation = !command || !item;
     return {
@@ -370,18 +528,30 @@ export class LedgerService {
    * A CMD- code from the station sheet. The row is appended whatever happens,
    * because a swallowed scan is a scan the person believes was recorded.
    */
-  private async runCommand(command: CommandVerb, code: string): Promise<ScanOutcome> {
+  private async runCommand(st: Station, command: CommandVerb, code: string, delivery?: Delivery): Promise<ScanOutcome> {
+    if (command === "done" && this.getMode(st) && st.mode?.count) {
+      if (st !== this.keyboard) {
+        // A handheld has nobody looking at a summary: its CMD-DONE is the
+        // decision. The missing rows, the done row and the outbox id land in
+        // one transaction.
+        return { result: "count-summary", summary: await this.closeCount(st, delivery) };
+      }
+      // At the keyboard, ending a count writes a verdict on every item it did
+      // not find, so the person sees that verdict first (commitCount) and may
+      // keep counting. Nothing is written now.
+      return { result: "count-summary", summary: await this.countSummary(st.mode) };
+    }
     if (command === "done") {
-      const ending = this.mode;
-      this.mode = null;
-      this.armed = null;
+      const ending = st.mode;
+      st.mode = null;
+      st.armed = null;
       await this.appendAndMirror({
         event_type: "command",
         value: code,
         user: this.user,
         location_context: ending?.location ?? "",
         command_context: "done",
-      });
+      }, delivery);
       return {
         result: "mode",
         command,
@@ -395,14 +565,14 @@ export class LedgerService {
       // "To count a place: scan its location label, then this." Without a place
       // there is nothing to count against, and guessing one would invent a
       // shelf's contents.
-      const armed = this.getArmed();
-      await this.appendAndMirror({
+      const armed = this.getArmed(st);
+      const start = await this.appendAndMirror({
         event_type: "command",
         value: code,
         user: this.user,
         location_context: armed?.location ?? "",
         command_context: "cycle-count",
-      });
+      }, delivery);
       if (!armed) {
         return {
           result: "needs-location",
@@ -410,8 +580,13 @@ export class LedgerService {
           message: "Scan the place you are counting first, then CMD-CYCLE-COUNT.",
         };
       }
-      this.mode = { command, location: armed.location, expiresAtMs: null };
-      this.armed = null;
+      const placedBefore = new Set((await this.getStatus()).rows
+        .filter((r) => r.location.toUpperCase() === armed.location.toUpperCase()).map((r) => r.item_id));
+      st.mode = {
+        command, location: armed.location, expiresAtMs: this.nowMs() + this.countIdleMs(),
+        count: { startedUtc: start.datetime_utc, placedBefore, seen: new Set(), unknown: [] },
+      };
+      st.armed = null;
       return {
         result: "mode",
         command,
@@ -423,15 +598,92 @@ export class LedgerService {
 
     // check-out and return
     const expiresAtMs = this.nowMs() + this.idleMs();
-    this.mode = { command, location: "", expiresAtMs };
-    this.armed = null;
+    st.mode = { command, location: "", expiresAtMs };
+    st.armed = null;
     await this.appendAndMirror({
       event_type: "command",
       value: code,
       user: this.user,
       command_context: command,
-    });
+    }, delivery);
     return { result: "mode", command, location: "", locationLabel: "", expiresAtMs };
+  }
+
+  /** A count as it would close now. */
+  private async countSummary(mode: Mode): Promise<CountSummary> {
+    if (!mode.count) throw new Error("no cycle count is open");
+    return summarizeCount({
+      place: mode.location,
+      rows: (await this.getStatus()).rows,
+      seenItemIds: mode.count.seen,
+      placedBefore: mode.count.placedBefore,
+      unknownValues: mode.count.unknown,
+    });
+  }
+
+  /** The station a count belongs to: "" is the keyboard, anything else a handheld's reader id. */
+  private stationById(stationId: string): Station | null {
+    return stationId ? this.handhelds.get(stationId) ?? null : this.keyboard;
+  }
+
+  /** The summary of a station's open count, for a "Finish count" button. Null when none is open. */
+  async pendingCount(stationId = ""): Promise<CountSummary | null> {
+    const station = this.stationById(stationId);
+    if (!station || !this.getMode(station)) return null;
+    return station.mode?.count ? this.countSummary(station.mode) : null;
+  }
+
+  /** Every station with a count open: the keyboard's ("") and each handheld's. */
+  openCounts(): OpenCount[] {
+    const out: OpenCount[] = [];
+    for (const [station, st] of [["", this.keyboard] as const, ...this.handhelds]) {
+      if (!this.getMode(st) || !st.mode?.count) continue;
+      out.push({
+        station, place: st.mode.location, placeLabel: this.labelFor(st.mode.location),
+        seen: st.mode.count.seen.size, startedUtc: st.mode.count.startedUtc,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Close a station's open count: one `missing` row per item it did not find
+   * (core/cycleCount.ts), then the CMD-DONE row, in one append. The summary
+   * is recomputed here, so a scan that arrived after the preview counts.
+   *
+   * The count is taken off the station before the first await, so a second
+   * call (a double click) finds nothing open and writes nothing; if the write
+   * fails, the count is put back and can be committed again.
+   */
+  async commitCount(stationId = ""): Promise<CountSummary> {
+    const station = this.stationById(stationId);
+    if (!station) throw new Error("no cycle count is open");
+    return this.closeCount(station);
+  }
+
+  /** The commit itself. With `delivery`, the outbox id is recorded with the rows. */
+  private async closeCount(station: Station, delivery?: Delivery): Promise<CountSummary> {
+    const mode = this.getMode(station) ? station.mode : null;
+    if (!mode?.count) throw new Error("no cycle count is open");
+    const session = mode.count;
+    station.mode = null;
+    try {
+      const summary = await this.countSummary(mode);
+      const rows = await this.store.appendEvents([
+        ...missingFields(summary, this.user, session.startedUtc),
+        {
+          event_type: "command", value: "CMD-DONE", user: this.user,
+          location_context: summary.place, command_context: "done",
+          notes: `${session.seen.size} counted; ${summary.missing.length} missing`,
+        },
+      ], delivery);
+      await this.mirrorRows({ events: rows });
+      station.armed = null;
+      return summary;
+    } catch (e) {
+      if (station.mode === null) station.mode = mode;
+      throw e;
+    }
   }
 
   private promptFor(c: Classification, item: ItemRow | null, command: string): string {
@@ -462,16 +714,15 @@ export class LedgerService {
   // -- item master ---------------------------------------------------------
 
   /**
-   * Item ids are ITM-NNNN, max+1 over the local master -- the same rule as
-   * Jones's reference implementation, so both allocate identically. Two
-   * overlapping calls would both read the same max, so allocation is serialized
-   * per service. Across devices the rule cannot be made unique without changing
-   * the contract; buildRegistry detects that case and reports it as an
-   * id-collision instead (docs/QUESTIONS_FOR_DR_JONES_2026-08.md, question 5).
+   * Register an item. Its id is ITM-<install>-<n> (core/items.ts), counted per
+   * install, so two laptops adding offline never mint the same id. Allocation
+   * is still serialized per service: two overlapping calls would otherwise read
+   * the same highest number.
+   *
+   * Throws ItemDraftError with one message per field when the draft is not
+   * acceptable; nothing is written then.
    */
-  async addItem(input: {
-    description: string; category?: string; gtin?: string;
-    serial_number?: string; epc?: string;
+  async addItem(input: Partial<ItemDraft> & {
     /** Overrides the logged-in name. The catalog import passes the name the
      *  student wrote in the sheet, so an imported row stays attributable to
      *  whoever actually catalogued the thing. */
@@ -482,41 +733,143 @@ export class LedgerService {
     return run;
   }
 
-  private async allocateItem(input: {
-    description: string; category?: string; gtin?: string;
-    serial_number?: string; epc?: string; user?: string;
-  }): Promise<ItemRow> {
+  private async allocateItem(input: Partial<ItemDraft> & { user?: string }): Promise<ItemRow> {
     if (!this.user) throw new Error("pick your name before adding an item");
-    const description = input.description.trim();
-    if (!description) throw new Error("description is required");
-
-    const gtin = (input.gtin ?? "").trim();
-    let normalizedGtin = "";
-    if (gtin) {
-      const g = normalizeGtin(gtin);
-      if (!g) throw new Error(`'${gtin}' fails the GTIN check digit (Companion Book 3.2)`);
-      normalizedGtin = g;
-    }
-
     const existing = await this.store.getItems();
-    let highest = 0;
-    for (const row of existing) {
-      const m = /^ITM-(\d+)$/.exec(row.item_id ?? "");
-      if (m) highest = Math.max(highest, Number(m[1]));
-    }
-
-    const row = await this.store.appendItem({
-      item_id: `ITM-${String(highest + 1).padStart(4, "0")}`,
-      action: "add",
-      description,
-      category: (input.category ?? "").trim(),
-      gtin: normalizedGtin,
-      serial_number: (input.serial_number ?? "").trim(),
-      epc: (input.epc ?? "").trim().toUpperCase(),
-      user: (input.user ?? "").trim() || this.user,
-    });
+    const check = checkItemDraft(input, buildRegistry(existing));
+    if (!check.ok) throw new ItemDraftError(check.errors);
+    const { deviceId } = await this.store.meta();
+    const row = await this.store.appendItem(
+      itemFields(nextItemId(existing, deviceId), "add", check.value, (input.user ?? "").trim() || this.user),
+    );
     await this.mirrorRows({ items: [row] });
     return row;
+  }
+
+  private registryFor(items: readonly ItemRow[]): ReturnType<typeof buildRegistry> {
+    const key = `${items.length}|${items[0]?.event_id ?? ""}|${items[items.length - 1]?.event_id ?? ""}`;
+    if (this.registryCache?.key !== key) this.registryCache = { key, registry: buildRegistry(items) };
+    return this.registryCache.registry;
+  }
+
+  /** True where a photo can be kept with an item (the phone build). */
+  canKeepPhotos(): boolean { return this.photos !== null; }
+
+  /** Keep a photo of an item on this device. Not a ledger row: it does not sync. */
+  async saveItemPhoto(itemId: string, blob: Blob): Promise<void> {
+    if (!this.photos) throw new Error("this build keeps no photos");
+    await this.currentItem(itemId);
+    await this.photos.put(itemId, blob, new Date(this.nowMs()).toISOString());
+  }
+
+  async itemPhoto(itemId: string): Promise<Blob | null> {
+    return this.photos ? this.photos.get(itemId) : null;
+  }
+
+  /** event_id -> how a correction changed it, for the log's strikethrough. */
+  async correctionMarks(): Promise<Record<string, CorrectionMark>> {
+    return correctionMarks(await this.store.getEvents());
+  }
+
+  /** The categories the form offers: the catalog sheet's, then the master's own. */
+  async itemCategories(): Promise<string[]> {
+    return knownCategories(await this.store.getItems());
+  }
+
+  /** What an EPC decodes to, in words, for the form's preview. */
+  describeEpc(epc: string): string { return describeEpc(epc); }
+
+  /** The current master row for an item, or null. */
+  async getItem(itemId: string): Promise<ItemRow | null> {
+    return buildRegistry(await this.store.getItems()).byItemId.get(itemId) ?? null;
+  }
+
+  /** Every master row and every event about one item, corrections shown rather than applied away. */
+  async getItemHistory(itemId: string): Promise<ItemHistory> {
+    const [items, events] = await Promise.all([this.store.getItems(), this.store.getEvents()]);
+    return itemHistory(items, events, itemId);
+  }
+
+  /** The current row of an item that exists, or an error naming it. */
+  private async currentItem(itemId: string): Promise<{ row: ItemRow; items: ItemRow[] }> {
+    const items = await this.store.getItems();
+    const row = buildRegistry(items).byItemId.get(itemId);
+    if (!row) throw new Error(`unknown item ${itemId || "(none given)"}`);
+    return { row, items };
+  }
+
+  /** Append one item row and the lifecycle command beside it, then mirror both. */
+  /** The item row and the command that explains it, in one transaction, then mirrored. */
+  private async appendItemChange(fields: ItemFields, command?: EventFields): Promise<ItemRow> {
+    const { item, events } = await this.store.appendItemWithEvents(fields, command ? [command] : []);
+    await this.mirrorRows({ items: [item], events });
+    return item;
+  }
+
+  /**
+   * Change an item's description, category or identifiers: a `revise` row,
+   * admin-gated (manual section 2.1). A retired item stays retired; restoring
+   * one is restoreItem, so a typo fix can never bring a disposed item back.
+   */
+  async reviseItem(itemId: string, patch: Partial<ItemDraft>, opts: { pin?: string } = {}): Promise<ItemRow> {
+    await this.requireAdmin(opts.pin);
+    const { row, items } = await this.currentItem(itemId);
+    if (row.action === "retire") throw new Error(`${itemId} is retired: restore it before revising it`);
+    const check = checkItemDraft({ ...draftOf(row), ...patch }, buildRegistry(items), itemId, row);
+    if (!check.ok) throw new ItemDraftError(check.errors);
+    return this.appendItemChange(itemFields(itemId, "revise", check.value, this.user || "admin"));
+  }
+
+  /**
+   * Retire an item (manual section 2.1, admin-gated). The row is a `retire`
+   * with every field carried over; the reason the item master has no column
+   * for is written as a `retire` command event beside it.
+   */
+  async retireItem(itemId: string, reason: string, opts: { pin?: string } = {}): Promise<ItemRow> {
+    if (!reason.trim()) throw new Error("say why the item is retired: the reason is the audit trail");
+    await this.requireAdmin(opts.pin);
+    const { row } = await this.currentItem(itemId);
+    if (row.action === "retire") throw new Error(`${itemId} is already retired`);
+    const user = this.user || "admin";
+    return this.appendItemChange(itemFields(itemId, "retire", draftOf(row), user), itemCommandFields("retire", itemId, user, reason));
+  }
+
+  /** Bring a retired item back: a `revise` row after the `retire` (latest row wins). */
+  async restoreItem(itemId: string, reason: string, opts: { pin?: string } = {}): Promise<ItemRow> {
+    if (!reason.trim()) throw new Error("say why the item is restored");
+    await this.requireAdmin(opts.pin);
+    const { row, items } = await this.currentItem(itemId);
+    if (row.action !== "retire") throw new Error(`${itemId} is not retired`);
+    // Restoring must not put a second live item on an identifier: scans of it
+    // would then name neither.
+    const blocking = liveHoldersOf(buildRegistry(items), row);
+    if (blocking.length) {
+      throw new Error(blocking.map((b) => `${b.identifier} is now carried by ${b.owner.item_id} (${b.owner.description})`).join("; ")
+        + ": relabel one of them before restoring");
+    }
+    const user = this.user || "admin";
+    return this.appendItemChange(itemFields(itemId, "revise", draftOf(row), user), itemCommandFields("restore", itemId, user, reason));
+  }
+
+  /** What relabelling would do, without writing: the UI shows it before the PIN. */
+  async previewRelabel(fromCode: string, toCode: string): Promise<RelabelPlan> {
+    return planRelabel(buildRegistry(await this.store.getItems()), fromCode, toCode);
+  }
+
+  /**
+   * Give an item its permanent tag (requirements gap 11): a `revise` row that
+   * adds the new EPC or GTIN and keeps the label it carried, plus a `relabel`
+   * command naming both codes. Admin-gated, because it is a revise.
+   */
+  async relabelItem(fromCode: string, toCode: string, opts: { pin?: string } = {}): Promise<{ row: ItemRow; plan: RelabelPlan }> {
+    await this.requireAdmin(opts.pin);
+    const plan = planRelabel(buildRegistry(await this.store.getItems()), fromCode, toCode);
+    const user = this.user || "admin";
+    const row = await this.appendItemChange(
+      itemFields(plan.item.item_id, "revise", plan.draft, user),
+      itemCommandFields("relabel", plan.item.item_id, user, `from=${plan.from}; ${plan.field}=${plan.value}`, plan.value),
+    );
+    return { row, plan };
   }
 
   // -- admin gate ----------------------------------------------------------
@@ -531,6 +884,7 @@ export class LedgerService {
   async unlockAdmin(pin: string): Promise<boolean> {
     const verdict = await this.pinVerifier.verify(pin);
     if (verdict.ok) {
+      this.adminToken = this.adminSessions ? await this.adminSessions.open(pin) : "";
       this.adminUntilMs = this.nowMs() + ADMIN_SESSION_MS;
       return true;
     }
@@ -541,7 +895,24 @@ export class LedgerService {
     return false;
   }
 
-  lockAdmin(): void { this.adminUntilMs = 0; }
+  /** False on a device that never holds the admin PIN (the phone): the UI says where to go instead. */
+  adminPossibleHere(): boolean { return !(this.pinVerifier instanceof NoAdminOnThisDevice); }
+
+  lockAdmin(): void {
+    this.adminUntilMs = 0;
+    this.adminToken = "";
+    void this.adminSessions?.close();
+  }
+
+  /**
+   * What to hand a channel that checks admin again in another process: the
+   * PIN when one was typed, otherwise the unlocked session's token. Throws as
+   * requireAdmin does when neither is good.
+   */
+  private async adminCredential(pin?: string): Promise<string> {
+    await this.requireAdmin(pin);
+    return pin || this.adminToken;
+  }
   isAdminUnlocked(): boolean { return this.adminUntilMs > this.nowMs(); }
 
   private async requireAdmin(pin?: string): Promise<void> {
@@ -551,6 +922,14 @@ export class LedgerService {
       return;
     }
     if (this.isAdminUnlocked()) {
+      // Where another process holds the session too, it is kept in step:
+      // extended with this one, and if it has already ended there, this one
+      // ends now, so the person is asked for the PIN instead of meeting a
+      // refusal halfway through a change.
+      if (this.adminSessions && this.adminToken && !(await this.adminSessions.refresh(this.adminToken))) {
+        this.lockAdmin();
+        throw new AdminRefusedError("the admin session has ended; enter the PIN again", "wrong");
+      }
       this.adminUntilMs = this.nowMs() + ADMIN_SESSION_MS;     // idle, not elapsed
       return;
     }
@@ -615,7 +994,7 @@ export class LedgerService {
   ): Promise<{ kept: string; voided: string[] }> {
     await this.requireAdmin(opts.pin);
     const entry = (await this.getConflictQueue())
-      .find((c) => c.item_id === itemId && c.kind !== "id-collision");
+      .find((c) => c.item_id === itemId && c.kind !== "id-collision" && c.kind !== "identifier-clash");
     if (!entry) throw new Error(`${itemId || "that item"} has nothing in the conflict queue`);
     if (!entry.event_ids.includes(keepEventId)) {
       throw new Error(`keep must be one of ${entry.event_ids.join(", ")}`);
@@ -812,24 +1191,165 @@ export class LedgerService {
     return report;
   }
 
-  /** Admin-gated (manual §4); the ledger records it as an append-only revision. */
-  async reviseItem(itemId: string, action: ItemAction, patch: Partial<ItemRow>, pin?: string): Promise<ItemRow> {
-    await this.requireAdmin(pin);
-    const items = await this.store.getItems();
-    const current = buildRegistry(items).byItemId.get(itemId);
-    if (!current) throw new Error(`unknown item ${itemId}`);
-    const row = await this.store.appendItem({
-      item_id: itemId,
-      action,
-      description: patch.description ?? current.description,
-      category: patch.category ?? current.category,
-      gtin: patch.gtin ?? current.gtin,
-      serial_number: patch.serial_number ?? current.serial_number,
-      epc: patch.epc ?? current.epc,
+  // -- RFID --------------------------------------------------------------------
+
+  /** True when this device has live reader input (the desktop program). */
+  hasLiveReader(): boolean { return this.reader !== null; }
+
+  /** Where raw reads are archived on this device, in words. */
+  rawArchiveWhere(): string { return this.rawArchive.where; }
+
+  rfidSettings(): Promise<RfidSettings> { return this.rfidSettingsStore.load(); }
+
+  /**
+   * Change the antenna map or the tuning (manual section 4: zone and antenna
+   * configuration is admin-gated). Validated in core first; the change is
+   * recorded as an `antenna_map` command row, as the reference reader does, so
+   * the ledger shows when the physical install moved and who ran the program.
+   */
+  async saveRfidSettings(next: RfidSettings, pin: string): Promise<RfidSettings> {
+    const credential = await this.adminCredential(pin);
+    const tuning = { ...DEFAULT_RFID_TUNING, ...next.tuning };
+    const antennaMap = Object.fromEntries(Object.entries(next.antennaMap)
+      .map(([k, v]) => [k.trim(), v.trim().toUpperCase()]).filter(([k, v]) => k && v));
+    const errors = [...validateTuning(tuning), ...validateAntennaMap(antennaMap, Object.keys(this.config.locations))];
+    if (errors.length) throw new Error(errors.join("; "));
+    const settings = { antennaMap, tuning };
+    await this.rfidSettingsStore.save(settings, credential);
+    await this.appendAndMirror({
+      event_type: "command",
+      value: Object.entries(antennaMap).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${k}=${v}`).join("; "),
       user: this.user || "admin",
+      command_context: "antenna_map",
+      notes: `tuning: ${Object.entries(tuning).map(([k, v]) => `${k}=${v}`).join("; ")}`,
     });
-    await this.mirrorRows({ items: [row] });
-    return row;
+    return settings;
+  }
+
+  /**
+   * Read a handheld export and say what importing it would write, writing
+   * nothing. Problems carry line numbers; a file with problems can still be
+   * imported, and its good rows are what get written.
+   */
+  async previewRfidImport(text: string, opts: RfidImportOptions): Promise<RfidImportPreview> {
+    const parsed = parseBatch(text);
+    const settings = await this.rfidSettingsStore.load();
+    if (parsed.format === "unknown" || !parsed.reads.length) {
+      return { format: parsed.format, problems: parsed.problems, plan: null, error: parsed.problems[0]?.message ?? "no usable reads in the file" };
+    }
+    try {
+      const plan = planBatch(parsed, {
+        operator: this.user, readerId: opts.readerId, zone: opts.zone,
+        antennaMap: settings.antennaMap, tuning: settings.tuning, nowMs: this.nowMs(),
+      });
+      return { format: parsed.format, problems: [...parsed.problems, ...plan.problems], plan, error: null };
+    } catch (e) {
+      const more = e instanceof BatchRefusedError ? e.problems : [];
+      return { format: parsed.format, problems: [...parsed.problems, ...more], plan: null, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /**
+   * Import a handheld export (TEAM_INSTRUCTIONS_RFID.md section 4): raw reads
+   * to this device's archive, observations to the event log in one append,
+   * every row attributed to the logged-in operator.
+   */
+  async importRfidBatch(text: string, opts: RfidImportOptions): Promise<RfidImportResult> {
+    if (!this.user) throw new Error("pick your name before importing: the operator is who the rows are attributed to");
+    const preview = await this.previewRfidImport(text, opts);
+    if (!preview.plan) throw new Error(preview.error ?? "nothing to import");
+    await this.rawArchive.append(preview.plan.raw);
+    const rows = await this.store.appendEvents(preview.plan.observations);
+    await this.mirrorRows({ events: rows });
+    return { ...preview, written: rows.length };
+  }
+
+  /** The reader's live picture, or null on a device with no live input. */
+  async readerStatus(): Promise<ReaderStatus | null> {
+    if (!this.reader) return null;
+    return this.reader.status();
+  }
+
+  /**
+   * Write whatever the live reader has decided since the last call: its
+   * observations as rows, and handheld trigger pulls through the scan grammar,
+   * each in its handheld's own station.
+   *
+   * The outbox delivers at least once (a crash can fall between writing the
+   * rows and the acknowledgement). Each write records the outbox id it carried
+   * in the same transaction as its rows, and anything at or below the recorded
+   * id is skipped, so a redelivery writes nothing twice. Only one take runs at
+   * a time, whoever asks.
+   */
+  takeReaderInput(): Promise<{ observations: number; scans: number; refused: string[] }> {
+    if (!this.taking) {
+      this.taking = this.takeOnce().finally(() => { this.taking = null; });
+    }
+    return this.taking;
+  }
+
+  private async takeOnce(): Promise<{ observations: number; scans: number; refused: string[] }> {
+    const out = { observations: 0, scans: 0, refused: [] as string[] };
+    if (!this.reader || !this.user) return out;
+    const batch = await this.reader.take();
+    const input = batch.inputs;
+    if (!input.length) return out;
+    const channel = `${READER_OUTBOX_CHANNEL}:${batch.outbox}`;
+    const done = await this.store.delivered(channel);
+    // Strictly increasing ids only: an id at or below one already taken (a
+    // duplicated line in the outbox file) is skipped, never written twice.
+    let last = done;
+    const fresh = input.filter((i) => {
+      if (i.id <= last) return false;
+      last = i.id;
+      return true;
+    });
+
+    // Observations in runs, each run one transaction with its last id.
+    let run: { id: number; fields: EventFields }[] = [];
+    const flush = async () => {
+      if (!run.length) return;
+      const rows = await this.store.appendEvents(run.map((r) => r.fields), { channel, id: run[run.length - 1].id });
+      await this.mirrorRows({ events: rows });
+      out.observations += rows.length;
+      run = [];
+    };
+    for (const i of fresh) {
+      if (i.kind === "observation") { run.push({ id: i.id, fields: i.fields }); continue; }
+      await flush();
+      const delivery = { channel, id: i.id };
+      try {
+        await this.scan(i.value, { handheld: i.handheld, source: i.handheld.reader_id || HANDHELD_DEFAULT_SOURCE, delivery });
+        out.scans++;
+      } catch (e) {
+        // Refused (a bad field, an empty code): nothing was written, and it
+        // must not be offered again either. Anything else (the store full or
+        // closed, a disk error) is not the scan's fault: it is thrown, nothing
+        // is acknowledged, and the same input is offered again next time.
+        if (!(e instanceof ScanRefusedError)) throw e;
+        await this.store.markDelivered(delivery);
+        out.refused.push(`${i.value}: ${e.message}`);
+      }
+    }
+    await flush();
+    await this.reader.ack(input[input.length - 1].id);
+    return out;
+  }
+
+  async configureReader(change: ReaderConfigChange, pin: string): Promise<ReaderStatus> {
+    if (!this.reader) throw new Error("this program has no live reader input; import handheld files instead");
+    return this.reader.configure(change, await this.adminCredential(pin));
+  }
+
+  async readerPushKey(pin: string): Promise<string> {
+    if (!this.reader) throw new Error("this program has no live reader input");
+    return this.reader.pushKey(await this.adminCredential(pin));
+  }
+
+  /** Where every tag was last observed, recent moves and lost tags, from the ledger. */
+  async getMovement(limit = MOVEMENT_RECENT_LIMIT): Promise<MovementSummary> {
+    const [items, events] = await Promise.all([this.store.getItems(), this.store.getEvents()]);
+    return movementSummary(items, events, limit);
   }
 
   // -- derived views -------------------------------------------------------
@@ -843,6 +1363,7 @@ export class LedgerService {
         ambiguitySeconds: this.config.ambiguitySeconds,
         locations: this.config.locations,
         rfidMinConfidence: this.config.rfidMinConfidence,
+        nowMs: this.nowMs(),
       },
     });
     return {
@@ -850,6 +1371,7 @@ export class LedgerService {
       conflicts: result.conflicts,
       unknownScans: result.unknownScans,
       malformedRows: result.malformed,
+      futureRows: result.futureDated,
       nonContractEventTypes: result.stats.nonContractEventTypes,
       generatedAtMs: this.nowMs(),
     };
@@ -860,8 +1382,8 @@ export class LedgerService {
 
   // -- persistence plumbing ------------------------------------------------
 
-  private async appendAndMirror(input: Parameters<LedgerStore["appendEvent"]>[0]): Promise<EventRow> {
-    const row = await this.store.appendEvent(input);
+  private async appendAndMirror(input: NewEvent, delivery?: Delivery): Promise<EventRow> {
+    const row = await this.store.appendEvent(input, delivery);
     await this.mirrorRows({ events: [row] });
     return row;
   }

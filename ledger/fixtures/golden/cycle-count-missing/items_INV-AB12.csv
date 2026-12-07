@@ -1,0 +1,4 @@
+event_id,item_id,action,description,category,gtin,serial_number,epc,user,datetime_utc
+INV-AB12-I-000001,ITM-AB12-0001,add,Green hard case,Supplies,,T-0001,,maria,2026-12-01T09:00:00Z
+INV-AB12-I-000002,ITM-AB12-0002,add,Fluke 87V multimeter,Test and measurement,,T-0002,,maria,2026-12-01T09:00:01Z
+INV-AB12-I-000003,ITM-AB12-0003,add,Label printer,RFID and barcode,,T-0003,,maria,2026-12-01T09:00:02Z

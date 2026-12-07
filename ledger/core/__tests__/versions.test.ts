@@ -9,11 +9,11 @@ import {
 describe("versions", () => {
   it("exposes integer version constants", () => {
     expect(SCHEMA_VERSION).toBe(1);
-    expect(STATUS_ALGORITHM_VERSION).toBe(2);
+    expect(STATUS_ALGORITHM_VERSION).toBe(3);
   });
 
   it("encodes both versions into the manifest program_version string", () => {
-    expect(PROGRAM_VERSION).toBe("inventory-ledger/1.0.0+schema.1+status.2");
+    expect(PROGRAM_VERSION).toBe("inventory-ledger/1.0.0+schema.1+status.3");
   });
 
   it("round-trips through parseProgramVersion", () => {
@@ -21,7 +21,7 @@ describe("versions", () => {
       name: "inventory-ledger",
       semver: "1.0.0",
       schema: 1,
-      status: 2,
+      status: 3,
     });
   });
 

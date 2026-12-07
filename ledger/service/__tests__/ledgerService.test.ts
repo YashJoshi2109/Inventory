@@ -186,11 +186,11 @@ describe("item master", () => {
       .rejects.toThrow(/check digit/i);
   });
 
-  it("allocates sequential item ids", async () => {
+  it("allocates sequential item ids scoped to this install", async () => {
     const { service } = build();
     const a = await service.addItem({ description: "One" });
     const b = await service.addItem({ description: "Two" });
-    expect([a.item_id, b.item_id]).toEqual(["ITM-0001", "ITM-0002"]);
+    expect([a.item_id, b.item_id]).toEqual(["ITM-INV01-0001", "ITM-INV01-0002"]);
   });
 
   it("records a retire as an append-only revision, never a deletion", async () => {
@@ -205,7 +205,7 @@ describe("item master", () => {
     service.setUser("yash");
     const a = await service.addItem({ description: "One" });
     expect(await service.unlockAdmin("2468")).toBe(true);
-    await service.reviseItem(a.item_id, "retire", {});
+    await service.retireItem(a.item_id, "sent for disposal");
     expect(await service.getItems()).toHaveLength(2);
     const status = await service.getStatus();
     expect(status.rows[0].status_label).toBe("RETIRED");
@@ -411,7 +411,9 @@ describe("station commands", () => {
     expect((await store.getEvents()).at(-1)).toMatchObject({
       command_context: "count", location_context: "LOC-BACK-C4",
     });
-    await service.scan("CMD-DONE");
+    expect((await service.scan("CMD-DONE")).result).toBe("count-summary");
+    expect(service.getMode()?.command).toBe("cycle-count");
+    await service.commitCount();
     expect(service.getMode()).toBeNull();
   });
 
@@ -579,7 +581,7 @@ describe("admin PIN", () => {
   it("refuses a revision while locked", async () => {
     const { service, item } = await withPin();
     expect(service.isAdminUnlocked()).toBe(false);
-    await expect(service.reviseItem(item.item_id, "retire", {}))
+    await expect(service.retireItem(item.item_id, "broken"))
       .rejects.toThrow(/admin PIN/i);
   });
 
@@ -592,7 +594,7 @@ describe("admin PIN", () => {
   it("allows the revision once unlocked, and records it as an append", async () => {
     const { service, store, item } = await withPin();
     expect(await service.unlockAdmin(PIN)).toBe(true);
-    await service.reviseItem(item.item_id, "retire", {});
+    await service.retireItem(item.item_id, "broken");
     const rows = await store.getItems();
     expect(rows).toHaveLength(2);
     expect(rows.at(-1)).toMatchObject({ item_id: item.item_id, action: "retire" });
@@ -611,7 +613,7 @@ describe("admin PIN", () => {
     service.setUser("yash");
     const item = await service.addItem({ description: "Dell monitor 1" });
     await expect(service.unlockAdmin(PIN)).rejects.toThrow(/no admin PIN/i);
-    await expect(service.reviseItem(item.item_id, "retire", {}))
+    await expect(service.retireItem(item.item_id, "broken"))
       .rejects.toThrow(/no admin PIN/i);
   });
 });

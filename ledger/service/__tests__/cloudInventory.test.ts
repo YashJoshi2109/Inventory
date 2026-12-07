@@ -169,13 +169,13 @@ describe("a fresh phone and the cloud's inventory", () => {
     expect(service.classify("LOC:A1").kind).toBe("unrecognised");
   });
 
-  it("mints its own items as ITM-NNNN beside the cloud's ITM-<install>-NNNN", async () => {
+  it("mints its own items as ITM-<install>-NNNN, the cloud's shape, without colliding with the cloud's", async () => {
     const relay = new CloudRelay();
     const { service } = phone(relay);
     await service.connectCloud("maria", "pw", "Maria's phone");
     await service.syncCloud();
     const mine = await service.addItem({ description: "Bench multimeter" });
-    expect(mine.item_id).toBe("ITM-0001");
+    expect(mine.item_id).toBe("ITM-INVPHONE01-0001");
     expect((await service.getStatus()).conflicts).toEqual([]);
   });
 });

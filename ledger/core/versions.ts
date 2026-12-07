@@ -12,7 +12,7 @@
 export const SCHEMA_VERSION = 1;
 
 /** Bump when computeStatus would produce different output for identical input. */
-export const STATUS_ALGORITHM_VERSION = 2;
+export const STATUS_ALGORITHM_VERSION = 3;
 
 export const PROGRAM_NAME = "inventory-ledger";
 export const PROGRAM_SEMVER = "1.0.0";
