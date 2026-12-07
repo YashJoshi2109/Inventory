@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2]
+        copy: [1, 2, 3]
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
@@ -34,7 +34,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\sample" | Out-Null
           Start-Process pwsh -ArgumentList '-NoProfile','-File',"$env:GITHUB_WORKSPACE\.github\stress\sample.ps1" -WindowStyle Hidden
-          Start-Process typeperf -ArgumentList '"\Processor(_Total)\% Processor Time"','"\System\Processor Queue Length"','"\Memory\Available MBytes"','"\Memory\Pages/sec"','"\PhysicalDisk(_Total)\Current Disk Queue Length"','"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer"','-si','1','-f','CSV','-o',"$env:RUNNER_TEMP\sample\perf.csv" -WindowStyle Hidden
+          Start-Process typeperf -ArgumentList '"\Processor(_Total)\% Processor Time"','"\System\Processor Queue Length"','"\Memory\Available MBytes"','"\Memory\Pages/sec"','"\PhysicalDisk(_Total)\Current Disk Queue Length"','"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer"','"\Process(*)\% Processor Time"','-si','1','-f','CSV','-o',"$env:RUNNER_TEMP\sample\perf.csv" -WindowStyle Hidden
       - name: Build
         shell: pwsh
         run: |
@@ -43,7 +43,11 @@ jobs:
         working-directory: desktop
         env:
           E2E_LAG_DIR: ${{ runner.temp }}/sample
-        run: npx playwright test e2e/desktop.spec.ts --repeat-each 4
+        shell: pwsh
+        run: |
+          # Two CPUs, as on a private repository's windows-latest: every child inherits the mask.
+          [System.Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity = 3
+          npx playwright test e2e/desktop.spec.ts --repeat-each 4
       - name: Machine
         if: always()
         shell: pwsh
@@ -83,14 +87,17 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\sample" | Out-Null
           Start-Process pwsh -ArgumentList '-NoProfile','-File',"$env:GITHUB_WORKSPACE\.github\stress\sample.ps1" -WindowStyle Hidden
-          Start-Process typeperf -ArgumentList '"\Processor(_Total)\% Processor Time"','"\System\Processor Queue Length"','"\Memory\Available MBytes"','"\Memory\Pages/sec"','"\PhysicalDisk(_Total)\Current Disk Queue Length"','"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer"','-si','1','-f','CSV','-o',"$env:RUNNER_TEMP\sample\perf.csv" -WindowStyle Hidden
+          Start-Process typeperf -ArgumentList '"\Processor(_Total)\% Processor Time"','"\System\Processor Queue Length"','"\Memory\Available MBytes"','"\Memory\Pages/sec"','"\PhysicalDisk(_Total)\Current Disk Queue Length"','"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer"','"\Process(*)\% Processor Time"','-si','1','-f','CSV','-o',"$env:RUNNER_TEMP\sample\perf.csv" -WindowStyle Hidden
       - run: npm ci
       - run: npm run build
       - run: pip install "pyinstaller>=6,<7"
       - run: pyinstaller host/InventoryLedger.spec --distpath build/dist --workpath build/work --noconfirm
       - run: npx playwright install --with-deps chromium
       - name: e2e (repeated)
-        run: npx playwright test --repeat-each 2
+        shell: pwsh
+        run: |
+          [System.Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity = 3
+          npx playwright test --repeat-each 2
       - name: Machine
         if: always()
         shell: pwsh
