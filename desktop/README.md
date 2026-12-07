@@ -128,6 +128,57 @@ renderer (sandboxed)                main process                         cloud a
   for `127.0.0.1` or `localhost` (a local backend under test). A refused value is shown on the
   Sync tab and cloud sync stays off.
 
+## RFID readers
+
+The desktop is the only build with live RFID input. The browser on `host.py` and the phone
+import handheld exports (Impinj ItemTest, Zebra MC3300R summary) only. Both routes feed the
+engine in `ledger/core/rfid.ts`; every row shape is listed in
+[`ledger/docs/ROW_SHAPES.md`](../ledger/docs/ROW_SHAPES.md).
+
+```
+handheld bridge ── POST 127.0.0.1/api/read ──┐
+R700 ── LLRP (ROSpec, RO_ACCESS_REPORT) ─────┴─> data/raw_rfid/<dev>_<day>.csv   (every read, never synced)
+                                               └─> WindowEngine ─> data/rfid_outbox.jsonl ─> page ─> log_<dev>.csv ─> sync
+handheld bridge ── POST /api/scan ───────────────────────────────> outbox ─> page ─> scan grammar ─> log
+```
+
+- **The hub** (`src/reader/hub.ts`) runs in the main process. It archives every raw read to
+  `data/raw_rfid/` and queues observations in `data/rfid_outbox.jsonl`. The page writes them
+  through its store and acknowledges, so the page stays the only place that allocates this
+  device's seq numbers, and a closed window or a crash loses nothing.
+- **Local push endpoint** (`src/reader/pushServer.ts`) for handheld bridges. **Off by default**;
+  an admin turns it on. It binds 127.0.0.1 (port 5002), refuses a Host header other than
+  127.0.0.1 or localhost and any browser Origin, needs the per-install key (compared in constant
+  time), accepts at most 1 MiB and 5000 reads per request, refuses a read without an RSSI, and
+  answers 503 with Retry-After while the archive or the outbox is behind.
+- **LLRP client** (`src/llrp/`): a minimal subset of LLRP for a fixed reader such as the R700,
+  over `node:net` only, used when `llrp_host` is set. It is tested over real TCP against
+  `src/llrp/simulator.ts`, **not yet against a real R700**.
+- **READER OFFLINE** shows on the Movement view whenever no source delivered input in the last
+  10 s, or the LLRP session is not online (socket error, an unanswered or refused request, or
+  three keepalive periods of silence).
+- **Settings**, in `config.ini` under the reference reader program's section names:
+
+  ```ini
+  [reader]
+  reader_id = impinj-r700-lab01
+  push_enabled = false
+  push_port = 5002
+  push_key = <minted on first run, 48 hex>
+  llrp_host =                  ; blank: no fixed reader
+  llrp_port = 5084
+  antennas = 0                 ; 0 = all
+
+  [antenna_zones]
+  1 = LOC-ZONE-A
+
+  [tuning]
+  ; w1 = 0.1, w2 = 1.5, window_seconds = 3, hysteresis_windows = 3,
+  ; hysteresis_margin = 0.15, lost_after_seconds = 30, min_confidence_points = 10
+  ```
+
+  These are the defaults; none has been checked on the lab's antennas yet.
+
 ## Updates
 
 The program can say when a newer version is published. It never downloads or installs
@@ -192,7 +243,8 @@ npm start             # run from source
 
 ```bash
 npm run typecheck
-npm test              # vitest: src/cloud.ts against an in-memory relay, src/updates.ts, latest.json
+npm test              # vitest: src/cloud.ts against an in-memory relay, src/updates.ts, latest.json,
+                      # the reader hub, push endpoint refusals, LLRP over TCP against the simulator
 npm run test:e2e      # Playwright _electron; uses release/'s packaged binary when present
 npm run screenshots   # light and dark shots into ../.playwright-mcp/
 npm run test:e2e:cloud   # cloud sync against a LOCAL backend on PostgreSQL (below)

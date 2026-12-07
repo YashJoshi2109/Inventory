@@ -1,9 +1,11 @@
 # The cloud app as a ledger device (plan Phase 5)
 
-**Status, 2026-12-06:** cloud -> ledger is deployed and backfilled (59 rows). Two-way sync
-(migration 018: quantities per shelf to the devices, device rows into Postgres) is built and
-tested (pytest on PostgreSQL, vitest, Playwright against a local backend seeded from a fixture)
-and rehearsed on a restored copy of production; it ships switched off.
+**Status, 2026-12-07:** cloud -> ledger is deployed and backfilled (59 rows). Two-way sync
+(migration 018: quantities per shelf to the devices, device rows into Postgres) is merged
+(PR #31) and deployed. After the deploy the backfill published the stock rows of the 18 real
+items and the re-sync check reported `in_sync: true` with 0 differences (recorded by the
+maintainer on 2026-12-07). The ingest switch is **Off** in production. Tested with pytest on PostgreSQL, vitest, and Playwright
+against a local backend seeded from a fixture, and rehearsed on a restored copy of production.
 
 ## The problem
 

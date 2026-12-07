@@ -4,9 +4,12 @@ Inventory tracking for the SEAR / RAID Lab at UTA. One scan workflow runs in thr
 desktop program on lab computers, an installable phone app, and the cloud web app. The desktop
 program and the phone app work with no network. Every device appends its own rows to an
 append-only ledger and computes "where is everything" from all the rows it has. Devices converge
-through a shared OneDrive folder and a cloud relay. The design follows Dr. Erick C. Jones Jr.'s
-Lab Self-Hosting Manual: CSV ledgers are the record, status is derived, and no data is shown
-that was not measured.
+through a shared OneDrive folder and a cloud relay. The cloud app is itself a ledger device: it
+publishes its items, movements and per-shelf balances to the relay, and an ingester can apply
+other devices' rows to its database exactly once. That second direction sits behind an admin
+switch and is **off in production**. The design follows Dr. Erick C. Jones Jr.'s Lab
+Self-Hosting Manual: CSV ledgers are the record, status is derived, and no data is shown that
+was not measured.
 
 [![CI](https://github.com/YashJoshi2109/Inventory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/YashJoshi2109/Inventory/actions/workflows/ci.yml)
 [![ledger](https://github.com/YashJoshi2109/Inventory/actions/workflows/ledger.yml/badge.svg?branch=main)](https://github.com/YashJoshi2109/Inventory/actions/workflows/ledger.yml)
@@ -122,6 +125,7 @@ Tests: see [Testing and quality gates](#7-testing-and-quality-gates). Subsystem 
 | Deploy the cloud app | Merge a PR to `main`. `deploy.yml` builds and ships Vercel and Cloud Run. | [Deploy pipeline](#deploy-pipeline) |
 | Release the desktop program | Push a tag `vX.Y.Z` on `main`. `release.yml` builds, tests and publishes. | [`desktop/RELEASING.md`](desktop/RELEASING.md) |
 | Roll back | Shift Cloud Run traffic to the previous revision, promote the previous Vercel deployment, or repoint `desktop/latest.json`. | [Runbook](#8-operations-runbook) |
+| Turn two-way sync on or off | Admin switch in the top bar: Off, Dry run, On. `LEDGER_INGEST_ENABLED=force-off` overrides it. | [Enabling two-way sync](#enabling-two-way-sync) |
 
 ---
 
@@ -136,6 +140,8 @@ flowchart LR
     direction TB
     USB["USB wedge scanners"]
     DESK["Desktop program<br/>Electron, CSV ledgers"]
+    R700["Fixed RFID reader<br/>R700, LLRP"]
+    HH["Handheld bridge<br/>RP902, MC3300R"]
     RFID["RFID readers"]
     JONES["Dr. Jones's reader and<br/>energy programs (Python)"]
     FOLDER[("OneDrive sync folder")]
@@ -151,7 +157,9 @@ flowchart LR
     direction TB
     API["Cloud Run: inventory-backend<br/>FastAPI"]
     RELAY["Ledger relay<br/>/api/v1/ledger"]
-    OUTBOX["Outbox publisher"]
+    OUTBOX["Outbox publisher<br/>items, events, stock rows"]
+    INGEST["Ingester<br/>device rows into Postgres"]
+    SWITCH{{"Admin switch<br/>Off, Dry run, On"}}
     GCS[("GCS downloads bucket")]
   end
   subgraph SUPA["Supabase"]
@@ -161,6 +169,8 @@ flowchart LR
   GHA["GitHub Actions"]
 
   USB --> DESK
+  R700 -. "LLRP, off unless configured" .-> DESK
+  HH -. "POST 127.0.0.1, off by default" .-> DESK
   RFID --> JONES
   JONES -- "log and energy CSVs" --> FOLDER
   DESK <-- "own files up, peers down" --> FOLDER
@@ -172,6 +182,9 @@ flowchart LR
   API --- RELAY
   API --> OUTBOX
   OUTBOX --> RELAY
+  RELAY -- "device rows" --> INGEST
+  SWITCH -. "gates" .-> INGEST
+  INGEST -- "events, stock, review list" --> PG
   API --> PG
   RELAY --> PG
   API -- "energy readings" --> HUB
@@ -183,13 +196,16 @@ flowchart LR
 
 | Container | Runs | Owns |
 |---|---|---|
-| Desktop program (`desktop/`) | Electron on Windows and macOS | Its own `items_<device>.csv` and `log_<device>.csv`, `config.ini` with the admin PIN hash |
+| Desktop program (`desktop/`) | Electron on Windows and macOS | Its own `items_<device>.csv` and `log_<device>.csv`, `config.ini` with the admin PIN hash; the raw RFID archive `data/raw_rfid/` and `data/rfid_outbox.jsonl` |
 | Phone app (`ledger/`, PWA build) | Browser on iOS and Android | Its own rows in IndexedDB |
 | Offline host (`ledger/host/`) | `host.py` or a PyInstaller exe, port 5001 | Same files as the desktop program; built in CI, not released |
 | Cloud web app (`frontend/`) | Vercel | Nothing; reads and writes through the API |
 | Backend (`backend/`) | Cloud Run `inventory-backend` | Accounts, quantity inventory, the relay tables, the cloud device's ledger rows |
 | PostgreSQL | Supabase | All cloud tables; migrations run at container start |
 | Ledger relay (`backend/app/api/v1/ledger_relay.py`) | Inside the backend | A mirror of every device's rows; computes no status |
+| Outbox publisher (`backend/app/services/ledger_publisher.py`) | Inside the backend, before each relay pull | The cloud device `INV-372879`'s rows: items, events, opening balances, per-shelf stock rows |
+| Ingester (`backend/app/services/ledger_ingest.py`, decisions in `ledger_mapping.py`) | Inside the backend, after each push and before each pull, when the switch allows | `ledger_ingest` (one outcome per device row), `ledger_review`, `ledger_reversals`; applied rows become `inventory_events` with `source='ledger'` |
+| Admin switch (`ledger_settings.ingest_mode`) | Top bar of the cloud web app, admins only | `off`, `dry_run` or `on`; audited. `LEDGER_INGEST_ENABLED=force-off` overrides it |
 | GCS bucket `sierlab-inv-downloads` | Google Cloud Storage | Desktop release files and `latest.json` |
 | Dr. Jones's programs | `sear-labs/raid-ledger-baseline` | RFID reader ledger and energy collection; the Python reference implementation |
 
@@ -221,7 +237,12 @@ flowchart LR
   (`npm run crossvalidate`, [`ledger/CROSSVALIDATION.md`](ledger/CROSSVALIDATION.md)).
 - 100,000 events over 5,000 items replay in about 330 ms (`core/__tests__/perf.test.ts`).
 - An RFID observation that contradicts a barcode placement makes the newer one win, marked
-  `disputed`.
+  `disputed` ([RFID movement detection](#36-rfid-movement-detection)).
+- The status algorithm is version 3 (`+status.3` in the manifest's `program_version`): a cycle
+  count's `missing` command row makes an item `unknown`, labelled "missing from <place> (cycle
+  count)". Every other `command` row, the cloud's `stock` rows included, moves nothing.
+- Every row shape the ledger writes is listed in
+  [`ledger/docs/ROW_SHAPES.md`](ledger/docs/ROW_SHAPES.md).
 
 ### 3.2 Data ownership
 
@@ -231,12 +252,17 @@ flowchart LR
 | `manifest.csv`, `reconciled/` checkpoints | Each device (manifest rows); an admin with the PIN (checkpoints) | New and stale installs, to bootstrap |
 | RFID observation rows, energy rows | Dr. Jones's reader and energy programs | The ledger (RFID). Energy rows are pulled but not yet shown. |
 | `ledger_rows` (relay) | Each registered device, own rows only | Every device, by cursor |
-| Cloud device `INV-372879` rows | The backend's outbox publisher | Phones and desktops |
-| Accounts, items, locations, stock, `inventory_events` | Cloud web app users through the API | The cloud web app |
-| `ledger_location_map` | A cloud admin, on the cloud app's **Ledger** page | The outbox publisher |
+| Cloud device `INV-372879` rows, stock rows included | The backend's outbox publisher | Phones and desktops |
+| Accounts, items, locations, stock, `inventory_events` | Cloud web app users through the API; the ingester, when the switch is On | The cloud web app |
+| `ledger_location_map` | A cloud admin, on the cloud app's **Ledger** page | The outbox publisher and the ingester |
+| `ledger_settings` (the switch) | A cloud admin, top bar or `PUT /api/v1/ledger/cloud/ingest` | The ingester |
+| `ledger_ingest`, `ledger_review`, `ledger_reversals` | The ingester; review resolutions by a cloud admin | The **Ledger** page |
+| Raw RFID reads (`data/raw_rfid/`) | The desktop program's reader hub | Nobody else: never synced (manual §2.4) |
 
-The cloud tracks quantities; the ledger tracks whereabouts. Ledger scans do not change cloud
-stock (two-way reconciliation is not built).
+The cloud tracks quantities; the ledger tracks whereabouts. Since migration 018 the cloud
+publishes its quantities per shelf as stock rows, and, with the switch On, device scans move
+cloud stock. With the switch Off (production today) device rows are stored and shown but
+Postgres is untouched.
 
 ### 3.3 Sync model
 
@@ -307,27 +333,178 @@ This is live. Production's backfill ran on 2026-12-06 and published 59 rows: 18 
 26 events and 15 opening balances, with 0 failed and 0 sandbox rows. A second run published
 nothing. A fresh phone on the live `/ledger/` loaded 18 items tracked, 17 of them on a shelf.
 
+**Stock rows (migration 018).** A trigger on `stock_levels` owes the relay one stock row per
+changed item, whatever wrote the change (an event, an import, a direct edit). The row states the
+whole balance, never a delta, so a lost or repeated row cannot drift a count:
+
+| Column | Value |
+|---|---|
+| `event_type`, `command_context` | `command`, `stock`; the status algorithm skips command rows, here and in the Python reference |
+| `value` | The item's ledger id |
+| `notes` | `on_hand=LOC-A1:3\|LOC-B2:1; total=4; unit=pcs`, every shelf with a non-zero balance |
+| `user` | `cloud-app` |
+
+Devices believe stock rows from the cloud device only (`ledger/core/stock.ts`) and show
+"3 × LOC-F1" beside the derived status, or "not counted". After 018 was deployed, the balances
+of production's 18 real items were published and the re-sync check reported `in_sync: true` with
+0 differences (recorded by the maintainer on 2026-12-07; not re-checked by CI).
+
 Mapping, the opening balances, and the rollout steps: [`docs/LEDGER_CLOUD_BRIDGE.md`](docs/LEDGER_CLOUD_BRIDGE.md).
 
-### 3.5 Security model
+### 3.5 Two-way sync: ledger rows into Postgres
+
+The ingester applies rows that phones and desktops pushed to the relay to the cloud's
+Postgres. It follows the same rules as every device: every writer is a device that appends its
+own rows, Postgres is one device's view and not the system of record, conflicts are queued and
+never settled by picking a winner, and corrections are new rows.
+
+**The switch.** `ledger_settings.ingest_mode` is set by an admin from the top bar (the More
+sheet on a phone-sized screen) or `PUT /api/v1/ledger/cloud/ingest`, and written to
+`audit_logs`. Managers and viewers do not see it and get 403 from the API.
+`LEDGER_INGEST_ENABLED` is the default until an admin first sets the switch; its value
+`force-off` keeps ingest off whatever the switch says. **Production: Off.**
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Dev as Phone or desktop
+  participant Relay as Cloud relay
+  participant Ing as Ingester
+  participant PG as PostgreSQL
+  participant Adm as Cloud admin
+  Dev->>Relay: POST /ledger/rows (own rows, ldt_ token)
+  Relay->>PG: INSERT ledger_rows, commit
+  Relay->>Ing: Run after the push commits, own transaction
+  Ing->>PG: Read ledger_settings.ingest_mode
+  alt Off, or LEDGER_INGEST_ENABLED=force-off
+    Note over Ing,PG: Rows stay stored and visible on the Ledger page. Postgres untouched.
+  else Dry run
+    Ing->>PG: SAVEPOINT, classify and plan every waiting row
+    Ing->>PG: Record "would apply N, hold M", then ROLLBACK TO SAVEPOINT
+  else On
+    Ing->>PG: pg_try_advisory_xact_lock, skip if another run holds it
+    loop Each new device row, one savepoint per row
+      Ing->>PG: Skip if ledger_ingest already holds its event_id
+      Ing->>PG: Lock the item's stock_levels FOR UPDATE
+      alt Decidable and no rival inside 10 s
+        Ing->>PG: INSERT inventory_events (device envelope, source=ledger)
+        Ing->>PG: Update stock_levels, record outcome applied
+        PG->>PG: Stock trigger owes one stock row (ledger.ingesting=on, no echo)
+      else Conflict, unknown item or shelf, or ambiguous
+        Ing->>PG: INSERT ledger_review, record outcome held
+      end
+    end
+  end
+  Dev->>Relay: GET /ledger/rows?since=cursor
+  Relay->>Ing: Apply anything not yet applied (On only)
+  Relay->>PG: Deliver the outbox, then read rows
+  Relay-->>Dev: Rows, including the cloud's new stock row
+  Adm->>PG: Resolve a review: keep one event
+  PG->>PG: Cloud void rows for the others, undo newest first, all or nothing
+  Relay-->>Dev: Void rows on the next pull, every device converges
+```
+
+**Exactly once.** Each applied event carries the device row's own `event_id`, `device_id` and
+`seq` (the migration 013 envelope), and `inventory_events.event_id` is unique, so a row cannot
+be applied twice however often it is pushed or ingested. `ledger_ingest` records every row's
+outcome under the same id. `ledger_reversals` marks each undone row once, so a second void or a
+resolution cannot undo it again. A row that raises is held with its cause and the rest go on; a
+transient database error (deadlock, serialization failure, timeout, lost connection) rolls the
+run back for the next run to retry.
+
+**No echo.** The ingester writes with `ledger.ingesting = on`, and the outbox triggers enqueue
+nothing while it is set. The event trigger also skips any event whose `source` starts with
+`ledger` or whose envelope another device minted, and the cloud never publishes an `add` for an
+item with `items.ledger_origin` set. Only the resulting stock row is published.
+
+**Mapping, in short.** A scan counts 1 unit unless its notes carry `qty=N` (at most 10 000).
+
+| Device row | Cloud | Held as, otherwise |
+|---|---|---|
+| `place` on L | Nothing if already on L; `STOCK_IN` if no stock; `TRANSFER` from the one shelf holding it | `ambiguous_shelf` when several shelves hold it |
+| `count` on L | `CYCLE_COUNT`, balances unchanged | `count_mismatch` when none on L |
+| `checkout` | `STOCK_OUT` from the one shelf, borrower = the row's user | `insufficient_stock`, `ambiguous_shelf` |
+| `return` | `STOCK_IN` of the units still out on an open loan | `no_shelf`: a return never invents stock |
+| `missing` verdict | Never applied by itself | `missing` |
+| `correction void` / `amend` | Undo or restore under the void's id / one `TRANSFER` | `reversal_blocked` when the units moved on |
+| Item `add` | New cloud item with `ledger_item_id`, `ledger_origin` and its labels | `id_collision`, `possible_duplicate` |
+| Item `revise` / `retire` by the device that registered it | Rename, recategorise, add labels; deactivate | `retired_item` for a restore |
+| Item `revise` / `retire` of anyone else's item | Nothing | `foreign_item`: the cloud cannot see the device's PIN |
+| Observations, audit-only commands | Nothing (`skipped`) | |
+| A device's own `stock` row, any other command | Nothing | `unsupported` |
+| Unknown item or shelf, sandbox item | Nothing, retried each run | `unknown_item`, `unknown_location` |
+| Dated more than 5 minutes ahead | Nothing until its time | `future_dated` |
+
+**Conflicts and the review list.** The ambiguity window of the status algorithm (opposing
+claims on one item within 10 s) is ported rule for rule; a cloud write counts as a claim. The
+row is held and an already-applied rival joins the same review. An admin resolves it on the
+**Ledger** page or with `POST /api/v1/ledger/cloud/review/{id}/resolve`: the cloud appends a
+`correction void` row for every other event, undoes them newest first, and applies the kept one.
+If any undo is impossible the whole resolution is refused. Other reviews can be retried, left
+unapplied, or dismissed with a void that every device sees. Full table and rules:
+[`docs/LEDGER_CLOUD_BRIDGE.md`](docs/LEDGER_CLOUD_BRIDGE.md#two-way-sync-ledger-rows-into-postgres-migration-018).
+
+**Re-sync check.** `GET /api/v1/ledger/cloud/resync-check` (admin; the **Ledger** page;
+`scripts/ledger_backfill.py resync`) compares every real cloud item with what a device that
+pulled the whole relay derives, and lists every difference.
+
+### 3.6 RFID movement detection
+
+The engine is `ledger/core/rfid.ts`, a port of the reference's `reader_pipeline.py` held to it
+by `npm run crossvalidate` (10 window scripts, 17 observations, 0 disagreements). Tuning lives in
+`config.ini` `[tuning]` and can be changed by an admin; the defaults are below. An observation
+is written only when a tag appears, moves or is lost, never once per window.
+
+```mermaid
+flowchart LR
+  RAW["Raw reads<br/>EPC, antenna, RSSI, time"] --> ARCH[("data/raw_rfid/<br/>every read, never synced")]
+  RAW --> WIN["3 s windows<br/>per EPC and antenna"]
+  WIN --> SCORE["C = 0.1 x RC + 1.5 x (RSSI_avg + 90)<br/>below 10 points ignored"]
+  SCORE --> ARB["Highest C wins<br/>the window for the tag"]
+  ARB --> HYS{"New zone wins 3<br/>consecutive windows<br/>by more than 15%?"}
+  HYS -- "no" --> HOLD["Stay in the current zone,<br/>nothing written"]
+  HYS -- "yes" --> OBS["observation row<br/>appeared or moved,<br/>confidence = C / 140, capped at 1"]
+  ARB -. "silent for 30 s" .-> LOST["observation row<br/>lost, blank zone"]
+  OBS --> LOG["log_DEVICE.csv, synced"]
+  LOST --> LOG
+  LOG --> BLEND{"Status blend<br/>with barcode facts"}
+  BLEND -- "barcode place in the same zone" --> HIGH["newer fact shown,<br/>confidence high"]
+  BLEND -- "contradicts a place or checkout" --> DISP["newer one shown,<br/>disputed, pair queued"]
+  BLEND -- "no barcode fact" --> ZONE["in-zone-ZONE,<br/>confidence medium"]
+  BLEND -- "lost after the last barcode fact" --> UNK["unknown, not detected"]
+```
+
+| Input | Build | Notes |
+|---|---|---|
+| Impinj ItemTest export, Zebra MC3300R summary | Every build (desktop, offline host, phone) | Problems reported by line number; replayed on the file's own clock; an operator is required |
+| Local push endpoint for handheld bridges (`POST /api/read`, `/api/scan`) | Desktop only, **off by default** | Binds 127.0.0.1, port 5002; refuses a foreign Host or any browser Origin; per-install key; at most 1 MiB and 5000 reads per request; refuses a read without an RSSI |
+| LLRP client for a fixed reader (R700) | Desktop only, off unless `llrp_host` is set | A minimal subset over `node:net` (`desktop/src/llrp/`), tested against a simulated R700 only |
+
+The **Movement** view (under Status) shows READER OFFLINE unless a source delivered input in the
+last 10 s, tags per zone, recent moves, lost tags, the live window, the import, and the admin
+RFID settings. None of these thresholds have been checked on the lab's antennas yet.
+
+### 3.7 Security model
 
 | Layer | Control |
 |---|---|
-| Cloud accounts | JWT access and refresh tokens, passkeys (WebAuthn), email OTP; roles Admin, Manager, Viewer |
+| Cloud accounts | JWT access and refresh tokens, passkeys (WebAuthn), email OTP; roles Admin, Manager, Viewer ([Admin roles](#admin-roles)) |
+| Two-way sync | Every `/api/v1/ledger/cloud/*` route (switch, runs, review list, re-sync check, backfill, shelf mapping) needs the Admin role; others get 403. Switch changes, runs, retries and resolutions are written to `audit_logs`. A client `source` starting with `ledger` is refused (422). |
+| Desktop push endpoint | Off by default; binds 127.0.0.1 only; refuses a foreign Host header (DNS rebinding) and any browser Origin; per-install key compared in constant time; 1 MiB and 5000 reads per request |
 | Relay devices | `ldt_` token per device (256 random bits), issued once to a signed-in user, stored as SHA-256 only. A token can push only its own device's rows. Owner or admin can revoke it. `SBX-` (sandbox) device ids are refused. |
 | Relay limits | 1 MiB and 2000 rows per push; 60 pushes and 120 reads per device per minute; 10 registrations per user per hour; 300 requests per IP per minute overall |
-| Admin PIN | Salted PBKDF2 hash in `config.ini`; five free attempts, then 30 s waits; checked in the desktop's main process or by the host, so a page reload cannot reset the count. Gates revise, retire, void, amend, conflict resolution and checkpoints. A PIN protects against accidents, not against someone with file access (manual §4). |
+| Admin PIN | Salted PBKDF2 hash in `config.ini`; five free attempts, then 30 s waits; checked in the desktop's main process or by the host, so a page reload cannot reset the count. Gates revise, retire, restore, relabel, RFID settings, void, amend, conflict resolution and checkpoints. A PIN protects against accidents, not against someone with file access (manual §4). |
 | Desktop process | `contextIsolation` and `sandbox` on, `nodeIntegration` off; strict CSP (`default-src 'none'`); every non-`app://` request from the window is cancelled; Electron fuses `RunAsNode` and `NODE_OPTIONS` off; all permission requests denied |
 | Desktop network | Off by default. With cloud sync on, the main process talks to one configured https origin only, no redirects. The device token stays in the main process. |
 | Honest data | No seeded or simulated data in the ledger. Reserved demo identifiers are forced to category `demo`. Unknown or unread values are shown as unknown, never as 0. Sandbox data never reaches the relay. |
 | Secrets | Never in the repo, the release files or the ledgers. CI and deploy read them from GitHub secrets and environments. |
 
-### 3.6 Offline behaviour
+### 3.8 Offline behaviour
 
 | Client | With no network |
 |---|---|
-| Desktop program | Everything works: scan, status, conflict queue, corrections, labels. Folder sync resumes when the folder is reachable. "Last synced" shows the last successful sync. |
-| Phone app | Opens from the service worker cache, scans with the camera, writes to IndexedDB. Makes no request while offline. Syncs when the network returns. |
+| Desktop program | Everything works: scan, status, conflict queue, corrections, labels, item register, edit, retire, restore and relabel, cycle counts, RFID imports and live readers. Folder sync resumes when the folder is reachable. "Last synced" shows the last successful sync. |
+| Phone app | Opens from the service worker cache, scans with the camera, registers items, runs cycle counts and RFID imports, writes to IndexedDB. Makes no request while offline. Syncs when the network returns. |
 | Offline host | Same as the desktop. Its e2e suite aborts every external request and passes. |
 | Cloud web app | Service worker caches the shell and recent reads; stock movements queue in IndexedDB and replay on reconnect ([`frontend/README.md`](frontend/README.md)). |
 
@@ -358,8 +535,57 @@ flowchart TD
   SCAN -- "Unknown code" --> REG["Offer to add it to the item master"]
 ```
 
-`CMD-CYCLE-COUNT` without a place scan first is refused. A finished count does not yet mark
-unscanned items as missing (see [Known limitations](#known-limitations)).
+`CMD-CYCLE-COUNT` without a place scan first is refused.
+
+### Cycle count
+
+```mermaid
+flowchart TD
+  P["Scan the place LOC-..."] --> C["Scan CMD-CYCLE-COUNT<br/>command row cycle-count"]
+  C --> S["Scan everything on the place<br/>each scan: command_context count"]
+  S --> D["Scan CMD-DONE"]
+  D --> SUM["Summary: counted, and items whose<br/>status was this place but were not scanned"]
+  SUM --> ACC{"Accept the summary?"}
+  ACC -- "yes, at the keyboard" --> MISS["One command row missing per unseen item,<br/>then command row done: n counted, m missing"]
+  ACC -- "no" --> BACK["Keep counting; nothing written yet"]
+  BACK --> S
+  D -. "from a handheld" .-> MISS
+  MISS --> ST["Status: unknown,<br/>missing from place (cycle count)"]
+  S -. "no scan for 30 minutes" .-> END["Count ends, no verdict written"]
+```
+
+A `missing` verdict never removes cloud stock by itself: the ingester holds it for a person
+(`missing` on the review list).
+
+### Item register, edit, retire, restore, relabel
+
+All offline, all appended rows ([`ledger/docs/ROW_SHAPES.md`](ledger/docs/ROW_SHAPES.md)).
+Register needs no PIN; every change after that needs the admin PIN, so it is made on a laptop.
+A phone shows a note instead of the admin forms.
+
+```mermaid
+flowchart TD
+  NEW["Unknown code scanned,<br/>or Items: Register"] --> FORM["Description, category from the catalog list,<br/>GTIN (check digit verified), serial, EPC (decoded preview),<br/>optional photo on a phone"]
+  FORM --> CHK{"Identifier already<br/>on another item?"}
+  CHK -- "yes" --> REF["Refused, names the holder"]
+  CHK -- "no" --> ADD["items row add<br/>item_id ITM-install-NNNN"]
+  ADD --> PAGE["Item page: identifiers as symbols,<br/>where it is, whole history"]
+  PAGE --> PIN{"Admin PIN<br/>on a laptop"}
+  PIN -- "Edit" --> REV["items row revise, every field"]
+  PIN -- "Retire with a reason" --> RET["items row retire<br/>+ command row retire with the reason"]
+  RET --> RES["Restore: items row revise<br/>+ command row restore with the reason"]
+  PIN -- "Relabel T- label to EPC or GTIN" --> REL["items row revise with the new code,<br/>old T- serial kept<br/>+ command row relabel: from, to"]
+  PIN -- "wrong or locked" --> WAIT["Own message: wrong, locked with seconds to wait, or not set"]
+```
+
+`ITM-<install>-NNNN` is the shape the cloud's migration 014 and the baseline's
+`format_item_id` mint, so two devices working offline never mint the same id. Rows written
+before this change keep their `ITM-NNNN` ids. An identifier names one item for the life of the
+ledger: it is never given to another item, even after a relabel or a retire.
+
+With two-way sync On, the cloud creates an item a device registered (`items.ledger_origin` set)
+and accepts revise and retire only from that same device. A restore of a retired item, and any
+change to an item the cloud or another device created, waits on the review list.
 
 ### First run on a new device
 
@@ -421,7 +647,7 @@ migration stops the new revision before it listens, so Cloud Run never routes tr
 
 ## 5. Data model
 
-### Cloud database (PostgreSQL, Alembic head `017_ledger_outbox`)
+### Cloud database (PostgreSQL, Alembic head `018_ledger_two_way`)
 
 Main tables only. Sandbox copies carry `owner_id`; the real inventory has it null.
 
@@ -440,10 +666,17 @@ erDiagram
   locations ||--o{ stock_levels : holds
   locations ||--o| ledger_location_map : "ruled as"
   ledger_devices ||--o{ ledger_rows : pushes
+  ledger_rows ||--o| ledger_ingest : "outcome of"
+  ledger_review ||--o{ ledger_ingest : holds
+  items ||--o{ ledger_review : "about"
+  items ||--o{ ledger_ingest : "about"
+  users ||--o{ ledger_settings : changes
+  inventory_events ||--o| ledger_reversals : "undone by"
   items {
     int id PK
     string sku UK
     string ledger_item_id UK
+    string ledger_origin "018, device that registered it"
     string name
     int category_id FK
     int owner_id FK
@@ -517,15 +750,55 @@ erDiagram
     int location_id PK
     string ledger_code
   }
+  ledger_settings {
+    string key PK "ingest_mode, cursors, last run"
+    text value
+    int changed_by FK
+    datetime changed_at
+  }
+  ledger_review {
+    int id PK
+    string kind "conflict, unknown_item, missing ..."
+    string status "open, resolved, dismissed"
+    int item_id FK
+    text event_ids
+    text detail
+    int resolved_by FK
+    text resolution
+  }
+  ledger_ingest {
+    string event_id PK "the device row's id"
+    bigint relay_id
+    string device_id
+    string outcome "applied, noop, held, skipped, reversed, voided"
+    text reason
+    int item_id FK
+    string pg_event_id
+    int review_id FK
+    string target_event_id
+    string returns_event_id
+    decimal quantity
+  }
+  ledger_reversals {
+    string target_event_id PK
+    string reversal_event_id
+  }
 ```
 
-`ledger_outbox` references its source row by `source` and `source_id` (item, event or stock),
-not by foreign key. `inventory_events` carries the ledger envelope (`event_id`, `device_id`,
+`ledger_outbox` references its source row by `source` and `source_id` (item, event, opening
+balance or stock snapshot), not by foreign key. Migration 018 adds four tables
+(`ledger_settings`, `ledger_review`, `ledger_ingest`, `ledger_reversals`), the nullable
+`items.ledger_origin`, a trigger on `stock_levels` that owes a stock row per changed item, a
+trigger on `categories` (a rename revises each real item in it), new outbox trigger bodies that
+enqueue nothing while `ledger.ingesting = on`, and indexes for the ingester's lookups. No existing
+row changes. `ledger_ingest` and `ledger_reversals` refer to rows by `event_id`, not by foreign key. `inventory_events` carries the ledger envelope (`event_id`, `device_id`,
 `seq`) since migration 013, and `items.ledger_item_id` (`ITM-<install>-NNNN`) since 014.
 
 Migration chain: `001` → `de43eb1fd68f` (chat) → `003` … `009` → `f82f8485b034` (010) →
-`011` … `017`. There is no `002`. Migrations 015 and 017 are additive (new tables and
-triggers only).
+`011` … `016_barcode_qr_image` → `017_ledger_outbox` → `018_ledger_two_way`. There is no `002`.
+Migrations 015, 017 and 018 are additive. 018 runs with `lock_timeout = 5s` and
+`statement_timeout = 60s`, so a held lock fails the deploy instead of stalling requests; its
+downgrade to `017_ledger_outbox` refuses while a resolution's void row is unpublished.
 
 ### Ledger CSV schemas (manual §2, the cross-team contract)
 
@@ -537,8 +810,8 @@ sync folder they sit under `items/` and `logs/`.
 | Column | Meaning |
 |---|---|
 | `event_id` | `device_id-seq` |
-| `item_id` | `ITM-NNNN` (ledger) or `ITM-<install>-NNNN` (cloud) |
-| `action` | `add`, `revise` or `retire`; revise and retire need the admin PIN |
+| `item_id` | `ITM-<install>-NNNN`, minted by the ledger, the cloud and the baseline alike; older ledger rows keep `ITM-NNNN` |
+| `action` | `add`, `revise` or `retire`; revise and retire (and so edit, restore and relabel) need the admin PIN |
 | `description`, `category` | Free text |
 | `gtin` | 14 digits, zero-padded, check digit validated |
 | `serial_number`, `epc` | Optional; one item may carry GTIN, serial and EPC |
@@ -552,8 +825,8 @@ sync folder they sit under `items/` and `logs/`.
 | `user`, `datetime_utc` | Who and when; `user` is blank only for automated readers |
 | `event_type` | `location`, `gtin`, `epc`, `command`, `observation`, `correction`, `confirmation` |
 | `value` | The scanned code, or the target `event_id` for a correction |
-| `location_context`, `command_context` | Armed place; `place`, `checkout`, `return`, `count`, `void`, `amend` … |
-| `reader_id`, `antenna_id`, `avg_rssi_dbm`, `read_count`, `window_start_utc`, `window_end_utc`, `confidence` | RFID observation fields, blank for barcode rows |
+| `location_context`, `command_context` | Armed place; `place`, `checkout`, `return`, `count`, `void`, `amend`; on `command` rows also `cycle-count`, `done`, `missing`, `retire`, `restore`, `relabel`, `antenna_map`, and `stock` (cloud device only) |
+| `reader_id`, `antenna_id`, `avg_rssi_dbm`, `read_count`, `window_start_utc`, `window_end_utc`, `confidence` | RFID observation fields; also kept on handheld scan rows; blank for keyboard barcode rows. An observation's `datetime_utc` is its `window_end_utc` |
 | `notes` | Free text |
 
 **Energy log, `energy_<device_id>.csv`.** Written by the energy program, not by this repo.
@@ -573,23 +846,28 @@ sync folder they sit under `items/` and `logs/`.
 ### Repository layout
 
 ```
-backend/            FastAPI service, Alembic migrations, the ledger relay and outbox publisher
+backend/            FastAPI service, Alembic migrations, the ledger relay, outbox publisher and ingester
   app/api/v1/       Routers: auth, passkeys, items, locations, barcodes, scans, transactions,
                     imports, dashboard, energy, energy_hub, energy_influx, rfid, ai, chat,
-                    sandbox, users, ledger_relay
-  migrations/       Alembic revisions 001 to 017_ledger_outbox
-  scripts/          ledger_backfill.py and e2e fixtures for the relay
+                    sandbox, users, ledger_relay, ledger_sync (two-way switch, review, re-sync)
+  app/services/     ledger_publisher, ledger_mapping (pure decisions), ledger_ingest, ledger_view
+  migrations/       Alembic revisions 001 to 018_ledger_two_way
+  scripts/          ledger_backfill.py (backfill, status, resync, dry-run) and e2e fixtures
   tests/            pytest; relay, envelope and publisher tests need PostgreSQL
 frontend/           Cloud web app (React, Vite); /download page; Ledger activity page
 ledger/             Offline ledger: one engine and one UI for the host, desktop and phone
-  core/             Pure domain: status replay, GS1 and EPC decode, merge, sync planning, labels
+  core/             Pure domain: status replay, GS1 and EPC decode, merge, sync planning, labels,
+                    items (ids, relabel), cycleCount, rfid (window engine), rfidImport, stock, history
+  docs/             ROW_SHAPES.md (every row shape written), MOBILE_PWA.md, the directive
   store/ service/   IndexedDB and in-memory stores; LedgerService and CloudSync
-  app/              React UI (name gate, Scan, Status, Items, Log, Health, Sync)
+  app/              React UI (name gate, Scan, Status with Movement, Items, Log, Health, Sync)
   bridge/ node/     Host, desktop and folder-sync transports
   host/             host.py, the stdlib-only Python host that PyInstaller packages
   pwa/ e2e-pwa/     Phone build (manifest, service worker) and its Playwright tests
   e2e/ fixtures/    Offline e2e; golden fixtures and the vendored Python reference
 desktop/            Electron shell around ledger/dist; packaging, update notice, RELEASING.md
+  src/reader/       RFID hub: push endpoint, raw archive, observation outbox, [reader] settings
+  src/llrp/         Minimal LLRP client for the R700 and the simulated reader its tests use
 packages/ui/        @sear/ui: shared design tokens, theme, layout shell and components
 docs/               Plan, cloud ledger bridge, MQTT notes, open questions for Dr. Jones
 hvac_collector/     Legacy energy collector that wrote to Supabase
@@ -628,6 +906,7 @@ a local `.env` that is never committed. The full backend list is in
 | `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS` | Backend | Passkey relying party |
 | `LEDGER_PUBLISH_ON_PULL` | Backend | Deliver the outbox before each relay pull (default on) |
 | `LEDGER_CLOUD_LABEL` | Backend | Display name of the cloud ledger device |
+| `LEDGER_INGEST_ENABLED` | Backend | Two-way sync default until an admin sets the switch: `false` (default), `dry_run`, `true`; `force-off` overrides the switch |
 | `ENERGY_HUB_URL`, `ENERGY_HUB_TIMEOUT_S` | Backend | Upstream energy hub for the Energy page |
 | `GRAFANA_*`, `INFLUXDB_BUCKET` | Backend | Live energy telemetry proxy |
 | `GEMINI_*`, `OPENROUTER_*`, `OPENAI_*` | Backend | SmartScan vision and the copilot |
@@ -644,12 +923,13 @@ a local `.env` that is never committed. The full backend list is in
 | `GCP_SA_KEY` | GitHub secret, `production-backend` environment | Deploy and release to Google Cloud |
 | `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` | GitHub secrets | Vercel deploy |
 | `config.ini` `[app]`, `[cloud]`, `[updates]` | Each desktop or host install | Device id, admin PIN hash, sync folder, relay URL and device token, update check |
+| `config.ini` `[reader]`, `[antenna_zones]`, `[tuning]` | Desktop install | Reader id, push endpoint (`push_enabled = false`, `push_port = 5002`, `push_key`), `llrp_host`/`llrp_port` (5084), antenna-to-zone map, RFID tuning |
 
 ### CI/CD
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| [`ci.yml`](.github/workflows/ci.yml) | PR to `main`; push to `main` or `develop` | Backend import smoke test, ruff and mypy (non-blocking); every migration on PostgreSQL, downgrade to 012 and back up, all pytest including the relay; frontend typecheck, unit tests, lint, build and the `/download` e2e; ledger tests, build, bundle audit and offline e2e; phone app e2e against a real backend. `All checks passed` gates on every job. |
+| [`ci.yml`](.github/workflows/ci.yml) | PR to `main`; push to `main` or `develop` | Backend import smoke test, ruff and mypy (non-blocking); every migration on PostgreSQL, downgrade to 012 and back up, all pytest including the relay; frontend typecheck, unit tests, lint, build, the `/download` e2e and the two-way switch e2e (`test:e2e:sync`); ledger tests, build, bundle audit and offline e2e; phone app e2e against a real backend. `All checks passed` gates on every job. |
 | [`ledger.yml`](.github/workflows/ledger.yml) | Changes under `ledger/` or `packages/ui/` | Linux: typecheck, tests, host tests, cross-validation, bundle audit, offline e2e. Windows: PyInstaller exe, clean-folder smoke test, host tests and e2e against the exe, `InventoryLedger-windows` zip artifact. |
 | [`desktop.yml`](.github/workflows/desktop.yml) | Changes under `desktop/`, `ledger/`, `packages/ui/` or the relay | Calls `desktop-build.yml`; runs the cloud-sync e2e (desktop, phone and backend on PostgreSQL) on Linux |
 | [`desktop-build.yml`](.github/workflows/desktop-build.yml) | Called by `desktop.yml` and `release.yml` | Builds and tests the Windows portable exe and zip and the macOS arm64 dmg and zip, with e2e on the packaged program |
@@ -664,20 +944,26 @@ a local `.env` that is never committed. The full backend list is in
 | Package | Command | Proves |
 |---|---|---|
 | `backend/` | `pytest` | API, sandbox scoping, ledger envelope, relay (append-only, own rows only, dedupe, cursor, tokens, limits), outbox publisher, migration bridge. Relay tests need `LEDGER_TEST_DATABASE_URL`. |
+| `backend/` | `pytest tests/test_ledger_mapping.py tests/test_ledger_ingest.py` | Two-way sync: each mapping row, exactly once, no echo, the switch (admin only, force-off wins, audited), conflicts held and resolved, void chains against the corrections rule, real two-session races, concurrent ingests, every cloud write path, the re-sync check, and a random-sequence property test (no drift, never negative; 150 seeds passed, 12 by default, `LEDGER_PROPERTY_SEEDS` raises it). Needs PostgreSQL. |
 | `backend/` | `alembic upgrade head`, `alembic downgrade 012_backfill_item_barcodes`, `alembic upgrade head` | The chain applies from empty and is reversible |
 | `frontend/` | `npm test`, `npm run lint`, `npm run build`, `npm run test:e2e:download` | Unit tests, zero-warning lint, typecheck, and the `/download` page with axe in light and dark |
-| `ledger/` | `npm test`, `npm run typecheck` | Engine, store conformance, service, acceptance tests 4, 5, 7 and 11 on real files, 100k-event performance |
+| `frontend/` | `npm run test:e2e:sync` | The admin switch: confirmation before On, keyboard radio group, hidden from managers and viewers with no request sent, the phone More sheet, the review list, axe in light and dark |
+| `ledger/` | `npm test`, `npm run typecheck` | Engine, store conformance, service, acceptance tests 4, 5, 7 and 11 on real files, 100k-event performance; item CRUD and relabel rows, cycle-count missing, the RFID engine (hysteresis, lost after the dwell, 1M raw reads in 328 ms when measured for PR #33), the ItemTest and Zebra parsers, stock rows |
 | `ledger/` | `python3 -m unittest discover -s host` | The stdlib host |
-| `ledger/` | `npm run crossvalidate` | Agreement with Dr. Jones's Python reference, field by field |
-| `ledger/` | `npm run test:e2e` | The offline host with every external request aborted, plus the UX checks |
-| `ledger/` | `npm run build:pwa && npm run test:e2e:pwa` | Install, airplane-mode reload, four screen sizes, two phones converging through a real relay |
-| `desktop/` | `npm test`, `npm run test:e2e`, `npm run test:e2e:cloud` | Cloud and update clients; the packaged program via Playwright `_electron`; cloud sync against a local backend |
+| `ledger/` | `npm run crossvalidate` | Agreement with Dr. Jones's Python reference, field by field: golden status scenarios and 10 RFID window scripts |
+| `ledger/` | `npm run test:e2e` | The offline host with every external request aborted, plus the UX checks; create, edit, retire, restore, relabel, cycle count and an ItemTest import, each checked in the CSV on disk |
+| `ledger/` | `npm run build:pwa && npm run test:e2e:pwa` | Install, airplane-mode reload, four screen sizes, two phones converging through a real relay; offline CRUD (`offline-crud.spec.ts`); two-way sync against a real backend (`twoway.spec.ts`: an offline move and registration applied in the cloud, a cloud stock-out reaching the phone, two devices conflicting, held, resolved, converged) |
+| `desktop/` | `npm test`, `npm run test:e2e`, `npm run test:e2e:cloud` | Cloud and update clients; LLRP over real TCP against a simulated R700; push endpoint refusals; the packaged program via Playwright `_electron` (`reader.spec.ts`: push endpoint to observation rows, raw archive, no port open by default); cloud sync against a local backend |
 
-UX rules are tests, not guidance (`ledger/e2e/ux.spec.ts`):
+UX rules are tests, not guidance (`ledger/e2e/ux.spec.ts`). Every e2e time limit comes from one
+file, [`ledger/e2e/budgets.ts`](ledger/e2e/budgets.ts): requirements (never scaled) and
+allowances for the machine (host start, settle, axe), which are 3× on Windows CI. Each spec waits
+for `appReady()`, the `data-app-ready` marker the app sets on `<html>` once the first real screen
+has committed, so no audit runs on the loading screen.
 
 | Rule | Check |
 |---|---|
-| Doherty | Every scan shows feedback in under 400 ms |
+| Doherty | Every scan paints its first feedback ("Recording…") in under 400 ms, measured in the page with User Timing marks; the recorded outcome within 1 s (`scanOutcomeMs`) |
 | Fitts | Primary actions are at least 44 × 44 px and do not move |
 | Hick and Miller | At most 7 top-level navigation entries |
 | Keyboard wedge | The scan box has focus on arrival and after every scan |
@@ -704,9 +990,10 @@ over `desktop/latest.json` with `--cache-control="no-cache, max-age=0"`.
 
 1. Write the migration additive where possible. Say what the downgrade removes in its docstring.
 2. CI replays the chain from empty and runs the downgrade. For a risky change, rehearse on a
-   restored copy of production first (as done for `017`, see
+   restored copy of production first (as done for `017` and `018`, see
    [`docs/LEDGER_CLOUD_BRIDGE.md`](docs/LEDGER_CLOUD_BRIDGE.md)).
-3. Merge. The new Cloud Run revision runs `alembic upgrade head` before it starts. If the
+3. Merge in a quiet window when the migration takes locks (018 asks for one: no scanning
+   session under way). The new Cloud Run revision runs `alembic upgrade head` before it starts. If the
    migration fails, the revision never takes traffic and the old one keeps serving.
 4. Check `GET /ping` and the Cloud Run logs for the new revision.
 
@@ -719,6 +1006,7 @@ over `desktop/latest.json` with `--cache-control="no-cache, max-age=0"`.
 | Frontend | Promote the previous production deployment in Vercel |
 | Desktop release | Repoint `desktop/latest.json` (above) |
 | Published ledger rows | Never deleted. Fix with a ledger correction row. |
+| Two-way sync | Switch to **Off**, or set `LEDGER_INGEST_ENABLED=force-off` on Cloud Run. Applied events stay as ordinary events (`source='ledger'`, the device's `event_id`). To remove the code: revert the merge, then `alembic downgrade 017_ledger_outbox`. |
 
 ### Relay and backfill
 
@@ -726,7 +1014,10 @@ The cloud device publishes only after an admin's first backfill. **Production's 
 2026-12-06:** 59 rows published (18 item rows, 26 events, 15 opening balances), 0 failed,
 0 sandbox rows. A second run published 0, and the relay holds 59 `ledger_rows` from the cloud
 device. A fresh phone on the live `/ledger/` showed 18 items tracked, 17 on a shelf. From then
-on, each cloud write is delivered before the next relay pull.
+on, each cloud write is delivered before the next relay pull. After migration 018 the backfill
+was run again to publish one stock row per real item (expected `enqueued_stock: 18`,
+`published: 18`), and the re-sync check reported `in_sync: true`, 0 differences (recorded by the
+maintainer on 2026-12-07).
 
 To run it again (it is idempotent), as a cloud admin:
 `POST /api/v1/ledger/cloud/backfill`, or from a shell with the production settings
@@ -735,6 +1026,54 @@ To run it again (it is idempotent), as a cloud admin:
 should be 0. A second backfill publishes nothing. To stop publishing, set
 `LEDGER_PUBLISH_ON_PULL=false` and revoke the cloud device. Full steps:
 [`docs/LEDGER_CLOUD_BRIDGE.md`](docs/LEDGER_CLOUD_BRIDGE.md).
+
+### Enabling two-way sync
+
+Production is **Off**. Turn it on only after the lab's decisions below (shelf rulings first), and
+step by step. Every step is an admin action; managers and viewers never see the switch.
+
+1. **Check the publish side.** Ledger page, or `scripts/ledger_backfill.py status`: `pending: 0`,
+   `stuck: 0`. Re-sync check (`scripts/ledger_backfill.py resync`): `in_sync: true`.
+2. **Dry run.** Switch the top bar to **Dry run** (or `scripts/ledger_backfill.py dry-run`, or
+   **Run a dry run now** on the Ledger page). Each device sync now records what it *would*
+   change, then rolls it back. Read "Last dry run" on the Ledger page: "would apply N, hold M",
+   one line per change. Nothing in Postgres changes.
+3. **Clear what would be held.** Shelf rulings, unknown items, ambiguous shelves. Repeat the dry
+   run until the held rows are ones a person should decide.
+4. **On.** Switch to **On**. It asks for confirmation and shows how many device rows are waiting.
+   Tick "Also apply the N scans recorded before now" to apply that backlog, or leave it unticked
+   to start from the next row; the API refuses (409) a switch to On that chooses neither. From
+   the next phone or desktop sync, scans move cloud stock.
+5. **Watch Needs review** on the Ledger page.
+6. **Stop.** Switch to **Off**. For a hard stop that no admin can undo from the UI, set
+   `LEDGER_INGEST_ENABLED=force-off` on the Cloud Run service: runs, "apply now", resolving and
+   retrying then answer 409.
+
+### The review list
+
+The Ledger page's **Needs review** lists every held row with its kind (`conflict`,
+`unknown_item`, `unknown_location`, `ambiguous_shelf`, `missing`, `foreign_item`,
+`possible_duplicate`, `future_dated`, …) and the events involved.
+
+| Action | API | Effect |
+|---|---|---|
+| Resolve a conflict | `POST /api/v1/ledger/cloud/review/{id}/resolve` with the event to keep | Cloud void rows for the others, undone newest first, the kept one applied; refused whole if any undo is impossible. Asks for confirmation. |
+| Retry | `POST /api/v1/ledger/cloud/review/{id}/retry` | Runs the row again, for example after a shelf ruling or an item registration. Rows held for an unknown item or shelf are also retried automatically each run. |
+| Dismiss | `POST /api/v1/ledger/cloud/review/{id}/dismiss` | Leave it unapplied, or dismiss with a void that every device sees. Voiding asks for confirmation. |
+
+Resolve and retry refuse (409) while the switch is not On or `force-off` is set; dismiss still
+works. A transient database error answers 503; try again.
+
+### Admin roles
+
+The cloud app has three roles: Admin, Manager, Viewer. Two-way sync, the review list, the re-sync
+check, backfill and the shelf mapping are Admin only. A manager may stock out below zero with
+`override_negative`; the ingester never does.
+
+In production the Admin role is held by two accounts, Eric and Jane (a change to production
+data, not to this repository; recorded by the maintainer on 2026-12-07). Role assignments are
+made on the cloud app's **Admin** page. The admin PIN on a desktop is separate from the
+cloud Admin role: it is set per install in `config.ini`.
 
 ### Revoking a device
 
@@ -765,62 +1104,96 @@ and evidence: [`ledger/ACCEPTANCE.md`](ledger/ACCEPTANCE.md).
 |---|---|---|---|
 | 1 | Zip test: fresh laptop, no Python, under 5 min | Exe built and e2e-tested in Windows CI; desktop release v1.0.0 published | Not yet run on a fresh laptop |
 | 2 | Cable test: everything works offline | Proven: e2e aborts every external request | Not witnessed with the cable pulled |
-| 3 | Real input: physical barcode and RFID read | Wedge path proven by typing | No physical scanner or reader used yet |
+| 3 | Real input: physical barcode and RFID read | Wedge path proven by typing. RFID: the engine is cross-validated against the reference; the push endpoint, the LLRP client (against a simulated R700) and ItemTest/Zebra imports are tested | No physical scanner, R700, RP902 or MC3300R used yet |
 | 4 | Two-laptop sync and conflict queue | Proven: three hosts on one folder; phones through the relay | Not on two laptops and OneDrive |
 | 5 | Bootstrap from a checkpoint | Proven | Not needed |
-| 6 | Honesty: no fabricated data | Met: no seeded data; unknowns shown as unknown | Met |
+| 6 | Honesty: no fabricated data | Met: no seeded data; unknowns shown as unknown; READER OFFLINE unless a source delivered input in the last 10 s | Met |
 | 7 | Correction with the PIN | Proven; original row untouched | Not needed |
 | 8 | Secrets: `gitleaks` clean | Pattern scan of tree and history clean | `gitleaks` itself not yet run |
 | 9 | Wedge test: shelf then item, status within 1 s | Proven by typing | No physical scanner |
-| 10 | Join test: GTIN and EPC, one history | Proven against fixtures | No real RFID team ledger yet |
-| 11 | Conflict test resolved with the PIN | Proven | Not on two laptops |
+| 10 | Join test: GTIN and EPC, one history | Proven against fixtures. Further proven in software since PR #33: handheld scans keep their reader fields, imported and live RFID observations are written as EPC rows that the same join resolves, and the cloud ingester treats a handheld scan as an ordinary scan | No real RFID team ledger or reader output yet |
+| 11 | Conflict test resolved with the PIN | Proven between devices. Further proven in software since PR #31: two devices and the cloud conflicting on one item are held, resolved by a cloud admin with void rows, and converge (`twoway.spec.ts`, `test_ledger_ingest.py`) | Not on two laptops |
+
+"Further proven" means more tests pass in CI. No test above has been witnessed on lab hardware.
 
 ### Known limitations
 
-- **Shelf mapping needs a ruling.** The cloud's shelves (`A1` …) and the printed ledger places
-  (`LOC-ZONE-*`, `LOC-BACK-A1` … `G6`) were labelled separately. Without a ruling in
-  `ledger_location_map`, a cloud shelf publishes as `LOC-<code>`. A ruling applies only to rows
-  published after it. Rows already in the relay change only through correction rows.
+Open decisions for the lab (none of these is settled in code):
+
+- **Shelf mapping.** The cloud's shelves (`A1` …) and the printed ledger places (`LOC-ZONE-*`,
+  `LOC-BACK-A1` … `G6`) were labelled separately. Without a ruling in `ledger_location_map`, a
+  cloud shelf publishes as `LOC-<code>`, and with two-way sync on, every printed-label scan is
+  held as `unknown_location`. A ruling applies only to rows published after it.
+- **`CHECK (quantity >= 0)` on `stock_levels` versus the manager override.** The ingester never
+  takes stock below zero (it locks the rows and holds what it cannot carry out), and the copy of
+  production held no negative balance. No constraint was added, because the cloud app lets a
+  manager stock out past zero (`override_negative`) and a constraint would turn that into an
+  error.
+- **A device may revise or retire only items it registered.** The cloud cannot see a device's
+  admin PIN, so a change to an item the cloud or another device created waits as `foreign_item`,
+  and a restore of a retired item waits as `retired_item`.
+- **One unit per scan.** A scan counts 1 unless its notes carry `qty=N`, and a placement of an
+  item held on several shelves waits as `ambiguous_shelf`. Whether that suits multi-unit
+  consumables is open.
+- **`stock` command rows** are a new `command_context` value (no column changed). Dr. Jones to
+  confirm, and to say whether the Python baseline should read them.
+- **GS1 prefix ownership.** The ownership of company prefix `0024204115` is unconfirmed.
 - **Placeholder labels.** The real cloud items carry 22-hex `E280…` values, not GTINs and not
-  valid EPCs. They work as serial numbers; the lab should relabel.
+  valid EPCs. They work as serial numbers; the lab should relabel them (the relabel flow now
+  exists).
+- **Second labels.** 5 real items carry a second label the item master has no column for, so the
+  ledger cannot find them by it. Needs a contract addition.
+- **When to switch two-way sync On.** Production is Off.
+
+Unwitnessed hardware:
+
+- **R700, RP902, MC3300R.** The LLRP client is tested only against a simulated R700 (open: whether
+  it needs ENABLE_EVENTS_AND_REPORTS, its antenna numbering, keepalive and report-selector
+  handling, PeakRSSI precision). No MC3300R or ItemTest export from the lab's own devices has
+  confirmed the column spellings. The RP902 bridge has not posted to `/api/scan` from a paired
+  handheld; `tools/rfid_bridge.py` received binary frames, not tag codes, on the lab's reader.
+- **RFID tuning.** The 3 s window, N = 3, the 15% margin and the 30 s lost dwell have not been
+  checked on the lab's antenna layout.
+- **No physical-device evidence yet.** No physical phone, USB scanner or Python-less laptop has
+  been used.
+
+Other limitations:
+
 - **SGTIN-96 encoder bug in the cloud.** It packs a 30-bit company prefix under partition 5, so a
-  standard decoder reads the wrong GTIN. The publisher withholds cloud-made EPCs from `epc`. The
-  ownership of GS1 prefix `0024204115` is also unconfirmed.
-- **Cycle count does not mark missing.** `CMD-DONE` ends the count but writes no `missing` rows.
-  The baseline does.
-- **No permanent-tag (relabel) flow** for moving an item from a temporary `T-` label to its final
-  tag.
-- **Item ids.** The ledger mints `ITM-NNNN`; the cloud and the baseline use device-qualified ids.
-  An `id-collision` is queued but cannot be resolved yet (open question 5 for Dr. Jones).
+  standard decoder reads the wrong GTIN. The publisher withholds cloud-made EPCs from `epc`.
+- **Old item ids.** Rows written before `ITM-<install>-NNNN` keep `ITM-NNNN`; an old
+  `id-collision` is queued but cannot be resolved (open question 5 for Dr. Jones).
+- **Whereabouts in the cloud** (`GET /api/v1/ledger/whereabouts`) show the newest ledger claim,
+  not the full status blend each device derives. An item on several shelves still shows one place
+  in the ledger; quantities per shelf sit beside it.
+- **Live RFID input is desktop only.** The browser on the offline host and the phone import
+  handheld exports only.
+- **Admin changes cannot be made on a phone** (no PIN on a phone): revise, retire, restore,
+  relabel, RFID settings and conflict resolution are laptop-only. Phones also cannot restore their
+  own rows from the relay after IndexedDB is wiped.
 - **No code signing.** Windows SmartScreen and macOS Gatekeeper ask once.
 - **Platforms.** macOS builds are Apple Silicon only. No Intel Mac, Linux or ChromeOS desktop
   build. The portable exe unpacks about 250 MB on each start, and the desktop zip is about
   110 MB, which does not fit the manual's "email a zip". The PyInstaller host zip
   (about 21 MB) is built in CI but not published.
-- **No physical-device evidence yet.** No physical phone, USB scanner, R700, MC3300R or
-  Python-less laptop has been used.
 - **Energy is not shown in the ledger.** The host pulls `energy_*` files; there is no Energy view.
-- **One-way bridge.** Ledger scans do not move cloud stock. An item on several shelves shows one
-  (the latest placement).
-- **Phones** cannot resolve conflicts (no PIN on a phone) and cannot restore their own rows from
-  the relay after IndexedDB is wiped.
 - **Desktop cloud token** sits in plain text in `config.ini` (revocable, own rows only).
 - **Corrections** are not yet drawn with strikethrough in the event log.
 - **Open contract rulings:** command mode lasts 5 idle minutes (the printed sheet) against 60 s
   in the team instructions; `amend` encoding; manifest `last_seq`; checkpoint file names carry
-  seconds. See [`docs/QUESTIONS_FOR_DR_JONES_2026-08.md`](docs/QUESTIONS_FOR_DR_JONES_2026-08.md).
-- **RP902 bridge.** `tools/rfid_bridge.py` received binary frames, not tag codes, on the lab's
-  reader. The working route is in the lab's RFID repository.
+  seconds; the reference writes its cycle-count verdict as `event_type=count`, outside the
+  contract enum. See [`docs/QUESTIONS_FOR_DR_JONES_2026-08.md`](docs/QUESTIONS_FOR_DR_JONES_2026-08.md).
 
 ### Roadmap
 
-1. Lab rulings on the shelf mapping (`ledger_location_map`).
-2. A witnessed hardware session: USB scanner, R700, MC3300R export, a Python-less Windows
-   laptop, two laptops on OneDrive, a physical phone.
-3. Cycle-count missing marking and the relabel flow, with golden fixtures shared with the
-   baseline.
+1. Lab rulings: shelf mapping (`ledger_location_map`), the mapping policy for multi-unit items,
+   the `stock` command rows, the `CHECK (quantity >= 0)` question.
+2. Two-way sync in production: dry run, then On ([runbook](#enabling-two-way-sync)).
+3. A witnessed hardware session: USB scanner, R700 over LLRP, RP902 bridge, MC3300R and ItemTest
+   exports, RFID tuning on the real antennas, a Python-less Windows laptop, two laptops on
+   OneDrive, a physical phone.
 4. A correct SGTIN-96 encoder with test vectors shared with `ledger/core/epc.ts`; relabel the
-   real items.
+   real items with the relabel flow.
 5. Energy view in the ledger with quality badges and NO DATA states.
 6. Code signing for Windows and macOS; an Intel macOS build.
 7. Plan Phase 6: Dr. Jones's baseline restyled to match, once the integration branch can be
