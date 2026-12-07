@@ -93,6 +93,19 @@ export async function launch(opts: LaunchOptions = {}): Promise<Instance> {
   proc.stdout?.on("data", (b: Buffer) => log.push(`${stamp()} main: ${b.toString().trimEnd()}`));
   proc.stderr?.on("data", (b: Buffer) => log.push(`${stamp()} main!: ${b.toString().trimEnd()}`));
   const page = await app.firstWindow();
+  if (process.env.E2E_LAG_DIR) {
+    await app.evaluate((_e, dir) => {
+      const fs = process.getBuiltinModule("node:fs") as typeof import("node:fs");
+      const f = `${dir}/main-lag-${process.pid}.log`;
+      let last = Date.now();
+      setInterval(() => {
+        const now = Date.now();
+        const lag = now - last - 50;
+        if (lag > 100) fs.appendFileSync(f, `${new Date(now).toISOString()} ${lag}\n`);
+        last = now;
+      }, 50);
+    }, process.env.E2E_LAG_DIR);
+  }
   page.on("console", (m) => log.push(`${stamp()} page ${m.type()}: ${m.text()}`));
   const external: string[] = [];
   page.on("request", (r) => {

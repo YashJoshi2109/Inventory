@@ -1,0 +1,105 @@
+name: stress windows e2e
+
+# Temporary: reproduces the Windows e2e stalls with the VM sampled once a
+# second. Deleted before merge.
+on:
+  push:
+    branches: ["stress/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: desktop ${{ matrix.copy }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2]
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            ledger/package-lock.json
+            desktop/package-lock.json
+      - name: Start the sampler
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\sample" | Out-Null
+          Start-Process pwsh -ArgumentList '-NoProfile','-File',"$env:GITHUB_WORKSPACE\.github\stress\sample.ps1" -WindowStyle Hidden
+          Start-Process typeperf -ArgumentList '"\Processor(_Total)\% Processor Time"','"\System\Processor Queue Length"','"\Memory\Available MBytes"','"\Memory\Pages/sec"','"\PhysicalDisk(_Total)\Current Disk Queue Length"','"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer"','-si','1','-f','CSV','-o',"$env:RUNNER_TEMP\sample\perf.csv" -WindowStyle Hidden
+      - name: Build
+        shell: pwsh
+        run: |
+          cd ledger; npm ci; npm run build; cd ../desktop; npm ci; npm run dist:win
+      - name: e2e (repeated)
+        working-directory: desktop
+        env:
+          E2E_LAG_DIR: ${{ runner.temp }}/sample
+        run: npx playwright test e2e/desktop.spec.ts --repeat-each 4
+      - name: Machine
+        if: always()
+        shell: pwsh
+        run: Get-Content "$env:RUNNER_TEMP\sample\machine.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-desktop-${{ matrix.copy }}
+          path: |
+            ${{ runner.temp }}/sample/
+            desktop/test-results/
+          retention-days: 3
+
+  ledger:
+    name: ledger ${{ matrix.copy }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2]
+    defaults:
+      run:
+        working-directory: ledger
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ledger/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start the sampler
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\sample" | Out-Null
+          Start-Process pwsh -ArgumentList '-NoProfile','-File',"$env:GITHUB_WORKSPACE\.github\stress\sample.ps1" -WindowStyle Hidden
+          Start-Process typeperf -ArgumentList '"\Processor(_Total)\% Processor Time"','"\System\Processor Queue Length"','"\Memory\Available MBytes"','"\Memory\Pages/sec"','"\PhysicalDisk(_Total)\Current Disk Queue Length"','"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer"','-si','1','-f','CSV','-o',"$env:RUNNER_TEMP\sample\perf.csv" -WindowStyle Hidden
+      - run: npm ci
+      - run: npm run build
+      - run: pip install "pyinstaller>=6,<7"
+      - run: pyinstaller host/InventoryLedger.spec --distpath build/dist --workpath build/work --noconfirm
+      - run: npx playwright install --with-deps chromium
+      - name: e2e (repeated)
+        run: npx playwright test --repeat-each 2
+      - name: Machine
+        if: always()
+        shell: pwsh
+        run: Get-Content "$env:RUNNER_TEMP\sample\machine.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-ledger-${{ matrix.copy }}
+          path: |
+            ${{ runner.temp }}/sample/
+            ledger/test-results/
+          retention-days: 3
