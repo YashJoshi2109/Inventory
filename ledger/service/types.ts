@@ -8,6 +8,7 @@ import type { EventRow, ItemRow } from "../core/schema.ts";
 import type { CommandVerb, LocationCatalog } from "../core/locations.ts";
 import type { Conflict, StatusRow } from "../core/status.ts";
 import type { CountSummary } from "../core/cycleCount.ts";
+import type { StockBalance } from "../core/stock.ts";
 import { COMMAND_IDLE_SECONDS, LAB_LOCATIONS } from "../core/locations.ts";
 
 /**
@@ -17,6 +18,7 @@ import { COMMAND_IDLE_SECONDS, LAB_LOCATIONS } from "../core/locations.ts";
  */
 export type { EventRow, ItemRow } from "../core/schema.ts";
 export type { Conflict, ConflictKind, StatusRow, StatusSource, Confidence } from "../core/status.ts";
+export type { ShelfQuantity, StockBalance } from "../core/stock.ts";
 export type { PinVerdict, PinVerifier } from "./pin.ts";
 export type { StoreMeta } from "../store/types.ts";
 export type { CommandVerb, LocationCatalog } from "../core/locations.ts";
@@ -108,6 +110,14 @@ export interface StatusView {
   /** Rows dated after now (a reader or handheld with its clock ahead): set aside, making no claim. */
   futureRows: EventRow[];
   nonContractEventTypes: string[];
+  /**
+   * The cloud app's quantities per shelf, by item_id (core/stock.ts). An
+   * item absent here has no published count: unknown, which is not zero.
+   * Never feeds status: an item's place comes from `rows` alone.
+   */
+  stock: Record<string, StockBalance>;
+  /** Stock rows whose notes could not be read. */
+  malformedStockRows: EventRow[];
   generatedAtMs: number;
 }
 
@@ -250,6 +260,12 @@ export interface CloudSyncStatus {
   lastAttemptUtc: string | null;
   /** Why the last attempt did not finish, or null. */
   lastError: string | null;
+  /** Sent to cloud: the last sync that sent this device's rows, and how many the relay took. */
+  lastSentUtc?: string | null;
+  lastSentRows?: number;
+  /** Received from cloud: the last sync that brought rows new to this device, and how many. */
+  lastReceivedUtc?: string | null;
+  lastReceivedRows?: number;
   /** The relay cursor already taken in. */
   cursor: number;
   /**

@@ -4,7 +4,7 @@ import {
   Badge, Button, Card, EmptyState, Page, PageHeader, SectionTitle, SkeletonCard, StatCard,
   TBody, TD, TH, THead, TR, Table,
 } from "@sear/ui";
-import type { EventRow, StatusView } from "../../service/types.ts";
+import type { EventRow, StatusView, StockBalance } from "../../service/types.ts";
 
 /**
  * The derived status view -- "where is everything right now" -- laid out as
@@ -94,7 +94,7 @@ export function StatusTable({
       ) : (
         <Table stack caption="Derived status of every item">
           <THead>
-            <TH>Item</TH><TH>Description</TH><TH>Status</TH><TH>Code</TH>
+            <TH>Item</TH><TH>Description</TH><TH>Status</TH><TH>Code</TH><TH>On hand</TH>
             <TH>Confidence</TH><TH>Source</TH><TH>Last seen</TH><TH>By</TH>
           </THead>
           <TBody>
@@ -119,6 +119,9 @@ export function StatusTable({
                   </span>
                 </TD>
                 <TD label="Code" mono className="md:whitespace-nowrap">{r.status}</TD>
+                <TD label="On hand">
+                  <OnHand balance={status.stock[r.item_id]} />
+                </TD>
                 <TD label="Confidence">
                   {/* No event, no confidence: a never-seen item says nothing, not "low". */}
                   {r.last_event_id && r.confidence
@@ -160,6 +163,28 @@ export function StatusTable({
         )}
       </Card>
     </Page>
+  );
+}
+
+/**
+ * The cloud's count per shelf, beside (never instead of) the derived status.
+ * No stock row means the count is unknown, which is said as such, not as zero.
+ */
+export function OnHand({ balance }: { balance: StockBalance | undefined }) {
+  if (!balance) return <Dash text="not counted" />;
+  if (balance.onHand.length === 0) {
+    return <span data-testid="on-hand" style={{ color: "var(--text-secondary)" }}>none in stock</span>;
+  }
+  return (
+    <span data-testid="on-hand" className="inline-flex flex-wrap gap-1"
+          title={`as the cloud app recorded it, ${balance.datetime_utc}`}>
+      {balance.onHand.map((s) => (
+        <span key={s.location} className="font-mono text-xs rounded px-1.5 py-0.5"
+              style={{ background: "var(--bg-hover)", border: "1px solid var(--border-subtle)", color: "var(--text-primary)" }}>
+          {s.quantity} × {s.location}
+        </span>
+      ))}
+    </span>
   );
 }
 

@@ -8,7 +8,7 @@ and 014_item_ledger_id. migrations/env.py rewrites the recorded revision to
 exactly production's shape, with rows in it, and run the real
 `alembic upgrade head` over it:
 
-  * it reaches head (017_ledger_outbox), with every row kept, stored
+  * it reaches head (018_ledger_two_way), with every row kept, stored
     barcode QR images untouched, and the envelope and item ids backfilled
   * running it a second time changes nothing
   * a relay table that does not match stops the upgrade, and the rollback
@@ -135,7 +135,7 @@ def test_production_shape_upgrades_to_head_keeping_every_row(scratch_engine):
         _alembic(conn, "head")
 
     after = _snapshot(scratch_engine)
-    assert after["version"] == ["017_ledger_outbox"]
+    assert after["version"] == ["018_ledger_two_way"]
     for key in ("items", "events", "devices", "rows", "qr_images"):
         assert after[key] == before[key], key
 
@@ -191,7 +191,7 @@ def test_an_empty_database_replays_to_head_and_back_to_012(scratch_engine):
         _alembic(conn, "head")
     with scratch_engine.connect() as c:
         assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() \
-            == "017_ledger_outbox"
+            == "018_ledger_two_way"
 
 
 def test_an_empty_database_has_every_column_the_models_declare(scratch_engine):

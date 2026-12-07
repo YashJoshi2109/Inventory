@@ -5,11 +5,12 @@ import {
   Badge, Button, Card, Input, Page, PageHeader, SectionTitle, TBody, TD, TH, THead, TR, Table,
 } from "@sear/ui";
 import { ItemDraftError, type CatalogImportReport, type LedgerService } from "../../service/ledgerService.ts";
-import type { FieldError, ItemField, ItemRow, StatusRow } from "../../service/types.ts";
+import type { FieldError, ItemField, ItemRow, StatusRow, StockBalance } from "../../service/types.ts";
 import type { LabelItem } from "../../service/codes.ts";
 import { CommandsView, ItemCodesView, PlacesView } from "./CodeViews.tsx";
 import { FormError, errorText } from "./AdminPin.tsx";
 import { RelabelView } from "./RelabelView.tsx";
+import { OnHand } from "./StatusTable.tsx";
 
 /** The Items tab's views. Codes and relabel live here rather than as more top-level tabs (Hick: seven at most). */
 export type ItemsView = "master" | "relabel" | "codes" | "places" | "commands";
@@ -42,7 +43,7 @@ const LIST_PAGE = 100;
  * messages it is given, per field; it does not know what a check digit is.
  */
 export function ItemsPanel({
-  service, items, rows, onChanged, view, onView, labelItems, onPrint, onOpenItem, firstRun,
+  service, items, rows, onChanged, view, onView, labelItems, onPrint, onOpenItem, firstRun, stock = {},
 }: {
   service: LedgerService;
   items: ItemRow[];
@@ -57,6 +58,8 @@ export function ItemsPanel({
   onOpenItem: (itemId: string) => void;
   /** Shown above the forms while the item master is empty, where the cloud can fill it. */
   firstRun?: ReactNode;
+  /** The cloud's count per shelf, by item_id (StatusView.stock). */
+  stock?: Record<string, StockBalance>;
 }) {
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("");
@@ -318,7 +321,7 @@ export function ItemsPanel({
         ) : (
           <Table stack caption="Every item, retired ones struck through">
             <THead>
-              <TH>Item</TH><TH>Description</TH><TH>Category</TH><TH>Where</TH><TH>Codes</TH>
+              <TH>Item</TH><TH>Description</TH><TH>Category</TH><TH>Where</TH><TH>On hand</TH><TH>Codes</TH>
             </THead>
             <TBody>
               {listed.map((r) => {
@@ -340,6 +343,7 @@ export function ItemsPanel({
                     </TD>
                     <TD label="Category">{r.category || <span style={{ color: "var(--text-secondary)" }}>—</span>}</TD>
                     <TD label="Where">{retired ? <span style={{ color: "var(--text-secondary)" }}>—</span> : r.status_label}</TD>
+                    <TD label="On hand"><OnHand balance={stock[r.item_id]} /></TD>
                     <TD label="Codes" mono className="text-xs">
                       {[r.serial_number, r.gtin, r.epc].filter(Boolean).join(" · ") || <span style={{ color: "var(--text-secondary)" }}>none</span>}
                     </TD>

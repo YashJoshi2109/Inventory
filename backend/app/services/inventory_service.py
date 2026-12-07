@@ -49,6 +49,7 @@ class InventoryService:
         if not location or not location.is_active:
             raise HTTPException(status_code=404, detail="Location not found")
 
+        await self._stock_repo.lock_item(item.id)
         event = InventoryEvent(
             event_kind=EventKind.STOCK_IN,
             item_id=item.id,
@@ -85,7 +86,8 @@ class InventoryService:
         if not location or not location.is_active:
             raise HTTPException(status_code=404, detail="Location not found")
 
-        current_stock = await self._stock_repo.get_total_for_item(item.id)
+        # Locked, so the check and the write see the same balance as every other writer.
+        current_stock = sum((await self._stock_repo.lock_item(item.id)).values(), Decimal(0))
         if current_stock < req.quantity:
             if not req.override_negative:
                 raise HTTPException(
@@ -147,12 +149,12 @@ class InventoryService:
         if not dst or not dst.is_active:
             raise HTTPException(status_code=404, detail="Destination location not found")
 
-        # Validate stock at source
-        src_stock = await self._stock_repo.get_by_item_location(item.id, src.id)
-        if not src_stock or src_stock.quantity < req.quantity:
+        # Validate stock at source, against the locked row
+        available = (await self._stock_repo.lock_item(item.id)).get(src.id, Decimal(0))
+        if available < req.quantity:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Only {src_stock.quantity if src_stock else 0} available at source location",
+                detail=f"Only {available} available at source location",
             )
 
         event = InventoryEvent(
@@ -193,8 +195,7 @@ class InventoryService:
         if not owns(item.owner_id, sandbox_owner_id):
             raise HTTPException(status_code=404, detail="Item not found")
 
-        sl = await self._stock_repo.get_by_item_location(req.item_id, req.location_id)
-        current = sl.quantity if sl else Decimal("0")
+        current = (await self._stock_repo.lock_item(item.id)).get(req.location_id, Decimal(0))
         delta = req.new_quantity - current
 
         event = InventoryEvent(
@@ -210,10 +211,7 @@ class InventoryService:
             source="manual",
         )
         self._session.add(event)
-        if sl:
-            sl.quantity = req.new_quantity
-        else:
-            await self._stock_repo.upsert(item.id, req.location_id, req.new_quantity)
+        await self._stock_repo.set_quantity(item.id, req.location_id, req.new_quantity)
         await self._session.flush()
 
         await event_bus.publish(DomainEvent(

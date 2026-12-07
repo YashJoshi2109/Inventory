@@ -8,12 +8,13 @@ import {
 } from "@sear/ui";
 import { ledgerApi, describeLedgerRow, type CloudLocation, type LedgerActivityRow } from "@/api/ledger";
 import { useAuthStore } from "@/store/auth";
+import { TwoWaySyncPanel } from "./ledger/TwoWaySyncPanel";
 
 /**
  * The other direction of the ledger bridge: what phones and lab laptops have
- * recorded, as the cloud receives it. Read-only. A ledger scan never changes
- * the cloud's stock; where the two disagree, this page shows it and the stock
- * pages stay as they are.
+ * recorded, as the cloud receives it. While an admin has two-way sync on, the
+ * backend applies these scans to cloud stock; admins see what it applied, what
+ * waits for review, and the re-sync check below the activity.
  *
  * Below it, the shelf mapping: which printed ledger label each cloud shelf is.
  * Nobody has ruled yet, so every shelf starts unmapped and says so.
@@ -31,7 +32,7 @@ export function LedgerActivity() {
       <PageHeader
         eyebrow="Offline ledger"
         title="Ledger activity"
-        subtitle="Scans recorded on phones and lab computers, newest first. Shown as recorded; the cloud's stock is not changed by them."
+        subtitle="Scans recorded on phones and lab computers, newest first. They change cloud stock only while two-way sync is on."
       />
 
       <Card className="p-0 overflow-hidden">
@@ -58,6 +59,8 @@ export function LedgerActivity() {
           </Table>
         )}
       </Card>
+
+      {isAdmin && <TwoWaySyncPanel />}
 
       <ShelfMapping isAdmin={isAdmin} />
     </Page>
