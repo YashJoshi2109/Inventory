@@ -204,7 +204,11 @@ returns add up to less than it took, and which no void undid.
 | `return` | an open loan | `STOCK_IN` of at most the units still out, to the row's L, else the shelf the loan left; partial returns add up until the loan is back | `no_shelf` when there is no open loan: a return never invents stock |
 | `missing` on L | | never applied by itself | `missing` |
 | scan with no place and no command | | none (`skipped`: "seen") | |
-| `observation` (RFID), `location`, `command` | | none (`skipped`) | |
+| `observation` (RFID: appeared, moved, lost, handheld imports), `location` | | none (`skipped`) | |
+| `command` rows of ledger/docs/ROW_SHAPES.md: station commands, `cycle-count`, `done`, `retire`/`restore`/`relabel` reasons (the item row beside them is what is applied), `antenna_map` | | none (`skipped`, with the reason) | |
+| `command` `missing` (a cycle count's verdict) | | never applied by itself | `missing` |
+| any other `command` row, a device's `stock` row included | | none | `unsupported` |
+| any row dated more than five minutes ahead | | none until its time comes | `future_dated`, retried every run |
 | `correction void` (of anything, voids included) | | the void is followed down to the row it decides about; if that row's voided-or-not state under the corrections rule (newest first, a voided void voids nothing) changed, the cloud undoes it (the row and every amend on it, as one event) or brings it back, under the void's own id; a loan's returned units are never put back twice | `reversal_blocked` when the units moved on |
 | `correction void` of a held row | | none; the held row becomes `voided` | |
 | `correction amend` of an applied placement | | one `TRANSFER` from the shelf the last amend left the units on to the new one | `unsupported` for other kinds |
